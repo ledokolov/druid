@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Druid
+GenericName=Веб-браузер
+GenericName[en]=Web Browser
+Comment=Лёгкий браузер на Rust
+Comment[en]=A light browser written in Rust
+Exec=druid %U
+Icon=druid
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=druid
+Keywords=browser;web;internet;
