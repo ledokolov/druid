@@ -1,0 +1,832 @@
+//! Встроенный VPN без отдельных программ.
+//!
+//! Druid всегда пускает трафик страниц через свой ретранслятор SOCKS5 на 127.0.0.1.
+//! Пока VPN выключен, ретранслятор соединяет напрямую; когда включён — через выбранный
+//! сервер (SOCKS5 или HTTP-прокси, с логином и паролем или без). Поэтому VPN включается
+//! мгновенно, без перезапуска вкладок, и одинаково работает на macOS, Windows и Linux.
+//!
+//! Защита от утечек: если сервер VPN недоступен, соединение не уходит в обход, а обрывается.
+//! Адреса компьютера и локальной сети (localhost, 192.168.*, 10.* …) всегда идут напрямую.
+//! Имена сайтов передаются серверу как есть, DNS-запросы тоже не уходят мимо VPN.
+
+use std::{
+    collections::HashMap,
+    io::{self, Read, Write},
+    net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
+    sync::{
+        Arc, Mutex, OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::storage;
+
+const FILE: &str = "vpn.json";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+/// Пока идёт рукопожатие — не ждём вечно.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+
+// ---------------------------------------------------------------------------
+// Настройки
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Socks5,
+    Http,
+}
+
+/// Сервер VPN. Пароль хранится только в `vpn.json` (права 0600) и никогда не уходит в интерфейс.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Server {
+    pub id: u64,
+    pub name: String,
+    pub kind: Kind,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+/// Сервер, как его видит интерфейс: без пароля.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ServerView {
+    pub id: u64,
+    pub name: String,
+    pub kind: Kind,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub has_password: bool,
+}
+
+impl From<&Server> for ServerView {
+    fn from(s: &Server) -> Self {
+        ServerView {
+            id: s.id,
+            name: s.name.clone(),
+            kind: s.kind,
+            host: s.host.clone(),
+            port: s.port,
+            username: s.username.clone(),
+            has_password: !s.password.is_empty(),
+        }
+    }
+}
+
+/// Новый сервер из настроек: ссылкой (`socks5://user:pass@host:1080`) или по полям.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct NewServer {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub link: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Config {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub active: Option<u64>,
+    #[serde(default)]
+    pub servers: Vec<Server>,
+    #[serde(default)]
+    next_id: u64,
+}
+
+impl Config {
+    pub fn load() -> Self {
+        let mut c: Config = storage::read_json(FILE).unwrap_or_default();
+        if c.active.is_none_or(|id| !c.servers.iter().any(|s| s.id == id)) {
+            c.active = c.servers.first().map(|s| s.id);
+        }
+        if c.active.is_none() {
+            c.enabled = false;
+        }
+        c
+    }
+
+    pub fn save(&self) {
+        if let Err(e) = storage::write_private_json(FILE, self) {
+            eprintln!("druid: не удалось сохранить настройки VPN: {e}");
+        }
+    }
+
+    pub fn active_server(&self) -> Option<&Server> {
+        self.active.and_then(|id| self.servers.iter().find(|s| s.id == id))
+    }
+
+    /// Куда сейчас вести трафик: сервер, если VPN включён.
+    pub fn route(&self) -> Option<Server> {
+        if self.enabled { self.active_server().cloned() } else { None }
+    }
+
+    pub fn views(&self) -> Vec<ServerView> {
+        self.servers.iter().map(ServerView::from).collect()
+    }
+
+    pub fn add(&mut self, new: NewServer) -> Result<u64, String> {
+        let mut server = parse_server(&new)?;
+        self.next_id = self.next_id.max(self.servers.iter().map(|s| s.id).max().unwrap_or(0)) + 1;
+        server.id = self.next_id;
+        let id = server.id;
+        self.servers.push(server);
+        if self.active.is_none() {
+            self.active = Some(id);
+        }
+        self.save();
+        Ok(id)
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.servers.retain(|s| s.id != id);
+        if self.active == Some(id) {
+            self.active = self.servers.first().map(|s| s.id);
+        }
+        if self.active.is_none() {
+            self.enabled = false;
+        }
+        self.save();
+    }
+
+    pub fn select(&mut self, id: u64) -> bool {
+        if !self.servers.iter().any(|s| s.id == id) {
+            return false;
+        }
+        self.active = Some(id);
+        self.save();
+        true
+    }
+
+    pub fn set_enabled(&mut self, on: bool) -> bool {
+        self.enabled = on && self.active_server().is_some();
+        self.save();
+        self.enabled
+    }
+}
+
+/// Разобрать сервер из ссылки или из полей формы.
+pub fn parse_server(new: &NewServer) -> Result<Server, String> {
+    let (mut kind, mut host, mut port, mut username, mut password) =
+        (new.kind.trim().to_lowercase(), new.host.trim().to_string(), new.port.trim().to_string(), new.username.clone(), new.password.clone());
+    let link = new.link.trim();
+    if !link.is_empty() {
+        let (scheme, rest) = link.split_once("://").ok_or("ссылка должна начинаться с socks5:// или http://")?;
+        kind = scheme.to_lowercase();
+        let rest = rest.trim_end_matches('/');
+        let (auth, addr) = match rest.rsplit_once('@') {
+            Some((a, h)) => (Some(a), h),
+            None => (None, rest),
+        };
+        if let Some(auth) = auth {
+            let (u, p) = auth.split_once(':').unwrap_or((auth, ""));
+            username = percent_decode(u);
+            password = percent_decode(p);
+        }
+        let (h, p) = split_host_port(addr).ok_or("в ссылке нет порта, например :1080")?;
+        host = h;
+        port = p;
+    }
+    let kind = match kind.as_str() {
+        "socks5" | "socks5h" | "socks" => Kind::Socks5,
+        "http" => Kind::Http,
+        "https" => return Err("прокси по HTTPS пока не поддерживается — используйте SOCKS5 или HTTP".into()),
+        "" => return Err("выберите тип сервера".into()),
+        other => return Err(format!("тип «{other}» не поддерживается — используйте SOCKS5 или HTTP")),
+    };
+    let host = host.trim_matches(['[', ']']).to_string();
+    if host.is_empty() || host.contains(char::is_whitespace) || host.len() > 253 {
+        return Err("укажите адрес сервера".into());
+    }
+    let port: u16 = port.parse().ok().filter(|p| *p > 0).ok_or("порт — число от 1 до 65535")?;
+    if username.len() > 255 || password.len() > 255 {
+        return Err("логин и пароль — не длиннее 255 символов".into());
+    }
+    let name = new.name.trim();
+    let name = if name.is_empty() { format!("{host}:{port}") } else { name.chars().take(40).collect() };
+    Ok(Server { id: 0, name, kind, host, port, username, password })
+}
+
+fn split_host_port(s: &str) -> Option<(String, String)> {
+    if let Some(rest) = s.strip_prefix('[') {
+        let (h, p) = rest.split_once("]:")?;
+        return Some((h.to_string(), p.to_string()));
+    }
+    let (h, p) = s.rsplit_once(':')?;
+    Some((h.to_string(), p.to_string()))
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// ---------------------------------------------------------------------------
+// Состояние для интерфейса
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Status {
+    Off,
+    Connecting,
+    On { ip: String, country: String, flag: String },
+    Error { message: String },
+}
+
+/// Что видит панель: состояние, имя сервера, есть ли вообще серверы.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct View {
+    pub status: Status,
+    pub server: String,
+    pub servers: Vec<ServerView>,
+    pub active: Option<u64>,
+    pub supported: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Ретранслятор
+// ---------------------------------------------------------------------------
+
+struct Relay {
+    addr: SocketAddr,
+    route: RwLock<(u64, Option<Arc<Server>>)>,
+    conns: Mutex<HashMap<u64, (u64, TcpStream)>>,
+    next_conn: AtomicU64,
+    sent: AtomicU64,
+    received: AtomicU64,
+}
+
+static RELAY: OnceLock<Option<Relay>> = OnceLock::new();
+
+fn relay() -> Option<&'static Relay> {
+    RELAY.get().and_then(|r| r.as_ref())
+}
+
+/// Запустить ретранслятор. Вызывается один раз при старте, до создания вкладок.
+pub fn start() {
+    RELAY.get_or_init(|| {
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("druid: VPN недоступен — не удалось открыть порт ({e})");
+                return None;
+            }
+        };
+        let addr = listener.local_addr().ok()?;
+        thread::Builder::new()
+            .name("druid-relay".into())
+            .spawn(move || {
+                for client in listener.incoming().flatten() {
+                    let _ = thread::Builder::new().name("druid-relay-conn".into()).spawn(move || {
+                        if let Some(r) = relay() {
+                            let _ = r.serve(client);
+                        }
+                    });
+                }
+            })
+            .ok()?;
+        Some(Relay {
+            addr,
+            route: RwLock::new((0, None)),
+            conns: Mutex::new(HashMap::new()),
+            next_conn: AtomicU64::new(1),
+            sent: AtomicU64::new(0),
+            received: AtomicU64::new(0),
+        })
+    });
+}
+
+/// Адрес ретранслятора для страниц и HTTP-клиента ядра.
+pub fn relay_addr() -> Option<SocketAddr> {
+    relay().map(|r| r.addr)
+}
+
+/// Работает ли VPN в этой сборке и системе.
+pub fn supported() -> bool {
+    // Страницам на macOS прокси задаётся только начиная с macOS 14 (это требование WebKit).
+    relay().is_some()
+}
+
+/// Прокси для новых страниц: всегда наш ретранслятор.
+pub fn proxy_config() -> Option<wry::ProxyConfig> {
+    let addr = relay_addr()?;
+    Some(wry::ProxyConfig::Socks5(wry::ProxyEndpoint { host: addr.ip().to_string(), port: addr.port().to_string() }))
+}
+
+/// Подключить страницу к ретранслятору. Все веб-окна получают одинаковый прокси:
+/// на Windows иначе WebView2 откажется создавать окна с разными настройками.
+pub fn with_relay(builder: wry::WebViewBuilder<'_>) -> wry::WebViewBuilder<'_> {
+    match proxy_config() {
+        Some(p) => builder.with_proxy_config(p),
+        None => builder,
+    }
+}
+
+/// Сменить маршрут. Открытые соединения рвутся, чтобы ни одно не осталось на старом пути.
+pub fn set_route(server: Option<Server>) {
+    let Some(r) = relay() else { return };
+    let generation = {
+        let mut route = r.route.write().unwrap_or_else(|e| e.into_inner());
+        if route.1.as_deref() == server.as_ref() {
+            return;
+        }
+        route.0 += 1;
+        route.1 = server.map(Arc::new);
+        route.0
+    };
+    let conns = r.conns.lock().unwrap_or_else(|e| e.into_inner());
+    for (g, stream) in conns.values() {
+        if *g != generation {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+/// Сколько байт прошло через VPN: (отправлено, получено).
+pub fn traffic() -> (u64, u64) {
+    relay().map(|r| (r.sent.load(Ordering::Relaxed), r.received.load(Ordering::Relaxed))).unwrap_or((0, 0))
+}
+
+impl Relay {
+    fn serve(&'static self, mut client: TcpStream) -> io::Result<()> {
+        client.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+        client.set_nodelay(true)?;
+
+        // Приветствие SOCKS5: страницам вход не нужен.
+        let mut head = [0u8; 2];
+        client.read_exact(&mut head)?;
+        if head[0] != 5 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "не SOCKS5"));
+        }
+        let mut methods = vec![0u8; head[1] as usize];
+        client.read_exact(&mut methods)?;
+        client.write_all(&[5, 0])?;
+
+        // Запрос: только CONNECT.
+        let mut req = [0u8; 4];
+        client.read_exact(&mut req)?;
+        let host = read_address(&mut client, req[3])?;
+        let mut port = [0u8; 2];
+        client.read_exact(&mut port)?;
+        let port = u16::from_be_bytes(port);
+        if req[1] != 1 {
+            reply(&mut client, 7)?;
+            return Ok(());
+        }
+
+        let (generation, server) = self.route.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let via = server.filter(|_| !is_local(&host));
+        let upstream = match &via {
+            None => connect_direct(&host, port),
+            Some(s) => connect_via(s, &host, port),
+        };
+        let upstream = match upstream {
+            Ok(s) => s,
+            Err(e) => {
+                reply(&mut client, error_code(&e))?;
+                return Ok(());
+            }
+        };
+        reply(&mut client, 0)?;
+        client.set_read_timeout(None)?;
+        upstream.set_nodelay(true)?;
+
+        let id = self.next_conn.fetch_add(1, Ordering::Relaxed);
+        if let Ok(clone) = client.try_clone() {
+            self.conns.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (generation, clone));
+        }
+        // Маршрут успел смениться, пока мы подключались, — не пропускаем это соединение.
+        if self.route.read().unwrap_or_else(|e| e.into_inner()).0 != generation {
+            let _ = client.shutdown(Shutdown::Both);
+        } else {
+            let counted = via.is_some();
+            pump(client, upstream, counted.then_some(self));
+        }
+        self.conns.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        Ok(())
+    }
+}
+
+fn read_address(s: &mut TcpStream, atyp: u8) -> io::Result<String> {
+    match atyp {
+        1 => {
+            let mut b = [0u8; 4];
+            s.read_exact(&mut b)?;
+            Ok(IpAddr::from(b).to_string())
+        }
+        3 => {
+            let mut len = [0u8; 1];
+            s.read_exact(&mut len)?;
+            let mut name = vec![0u8; len[0] as usize];
+            s.read_exact(&mut name)?;
+            String::from_utf8(name).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "плохое имя"))
+        }
+        4 => {
+            let mut b = [0u8; 16];
+            s.read_exact(&mut b)?;
+            Ok(IpAddr::from(b).to_string())
+        }
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "неизвестный тип адреса")),
+    }
+}
+
+fn reply(s: &mut TcpStream, code: u8) -> io::Result<()> {
+    s.write_all(&[5, code, 0, 1, 0, 0, 0, 0, 0, 0])
+}
+
+fn error_code(e: &io::Error) -> u8 {
+    match e.kind() {
+        io::ErrorKind::ConnectionRefused => 5,
+        io::ErrorKind::TimedOut => 4,
+        io::ErrorKind::PermissionDenied => 2,
+        _ => 1,
+    }
+}
+
+/// Адреса этого компьютера и локальной сети всегда идут напрямую.
+pub fn is_local(host: &str) -> bool {
+    let h = host.trim_matches(['[', ']']).to_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") {
+        return true;
+    }
+    match h.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80,
+        Err(_) => false,
+    }
+}
+
+fn connect_direct(host: &str, port: u16) -> io::Result<TcpStream> {
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "адрес не найден");
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+fn connect_via(server: &Server, host: &str, port: u16) -> io::Result<TcpStream> {
+    let mut s = connect_direct(&server.host, server.port)?;
+    s.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    s.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    match server.kind {
+        Kind::Socks5 => socks5_handshake(&mut s, server, host, port)?,
+        Kind::Http => http_connect(&mut s, server, host, port)?,
+    }
+    s.set_read_timeout(None)?;
+    s.set_write_timeout(None)?;
+    Ok(s)
+}
+
+fn proto_err(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Other, msg.to_string())
+}
+
+fn socks5_handshake(s: &mut TcpStream, server: &Server, host: &str, port: u16) -> io::Result<()> {
+    let with_auth = !server.username.is_empty();
+    s.write_all(if with_auth { &[5, 2, 0, 2] } else { &[5, 1, 0] })?;
+    let mut m = [0u8; 2];
+    s.read_exact(&mut m)?;
+    if m[0] != 5 {
+        return Err(proto_err("сервер ответил не по протоколу SOCKS5"));
+    }
+    match m[1] {
+        0 => {}
+        2 => {
+            let (u, p) = (server.username.as_bytes(), server.password.as_bytes());
+            let mut auth = vec![1, u.len() as u8];
+            auth.extend_from_slice(u);
+            auth.push(p.len() as u8);
+            auth.extend_from_slice(p);
+            s.write_all(&auth)?;
+            let mut r = [0u8; 2];
+            s.read_exact(&mut r)?;
+            if r[1] != 0 {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "сервер не принял логин или пароль"));
+            }
+        }
+        _ => return Err(io::Error::new(io::ErrorKind::PermissionDenied, "серверу нужен логин и пароль")),
+    }
+    let mut req = vec![5, 1, 0];
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            req.push(1);
+            req.extend_from_slice(&ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            req.push(4);
+            req.extend_from_slice(&ip.octets());
+        }
+        Err(_) => {
+            let name = host.as_bytes();
+            if name.len() > 255 {
+                return Err(proto_err("слишком длинное имя сайта"));
+            }
+            req.push(3);
+            req.push(name.len() as u8);
+            req.extend_from_slice(name);
+        }
+    }
+    req.extend_from_slice(&port.to_be_bytes());
+    s.write_all(&req)?;
+    let mut r = [0u8; 4];
+    s.read_exact(&mut r)?;
+    if r[1] != 0 {
+        return Err(match r[1] {
+            2 => io::Error::new(io::ErrorKind::PermissionDenied, "сервер запретил это соединение"),
+            4 | 3 => io::Error::new(io::ErrorKind::TimedOut, "сайт недоступен через VPN"),
+            5 => io::Error::new(io::ErrorKind::ConnectionRefused, "сайт отказал в соединении"),
+            _ => proto_err("сервер не смог открыть соединение"),
+        });
+    }
+    // Пропускаем адрес, который вернул сервер.
+    let skip = match r[3] {
+        1 => 4,
+        4 => 16,
+        3 => {
+            let mut l = [0u8; 1];
+            s.read_exact(&mut l)?;
+            l[0] as usize
+        }
+        _ => return Err(proto_err("сервер ответил не по протоколу SOCKS5")),
+    };
+    let mut rest = vec![0u8; skip + 2];
+    s.read_exact(&mut rest)
+}
+
+fn http_connect(s: &mut TcpStream, server: &Server, host: &str, port: u16) -> io::Result<()> {
+    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
+    if !server.username.is_empty() {
+        let creds = base64(format!("{}:{}", server.username, server.password).as_bytes());
+        req.push_str(&format!("Proxy-Authorization: Basic {creds}\r\n"));
+    }
+    req.push_str("\r\n");
+    s.write_all(req.as_bytes())?;
+    // Читаем заголовки ответа по байту, чтобы не съесть начало данных сайта.
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 8192 || s.read(&mut b)? == 0 {
+            return Err(proto_err("сервер ответил не по протоколу HTTP"));
+        }
+        head.push(b[0]);
+    }
+    let line = String::from_utf8_lossy(&head);
+    let code = line.split_whitespace().nth(1).unwrap_or("");
+    match code {
+        "200" => Ok(()),
+        "407" => Err(io::Error::new(io::ErrorKind::PermissionDenied, "сервер не принял логин или пароль")),
+        "403" => Err(io::Error::new(io::ErrorKind::PermissionDenied, "сервер запретил это соединение")),
+        _ => Err(proto_err(&format!("сервер ответил «{}»", line.lines().next().unwrap_or("").trim()))),
+    }
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// Перекачка данных в обе стороны, пока одна из сторон не закроется.
+fn pump(client: TcpStream, upstream: TcpStream, count: Option<&'static Relay>) {
+    let (Ok(c2), Ok(u2)) = (client.try_clone(), upstream.try_clone()) else { return };
+    let up = thread::spawn(move || copy(client, u2, count.map(|r| &r.sent)));
+    copy(upstream, c2, count.map(|r| &r.received));
+    let _ = up.join();
+}
+
+fn copy(mut from: TcpStream, mut to: TcpStream, counter: Option<&'static AtomicU64>) {
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if to.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                if let Some(c) = counter {
+                    c.fetch_add(n as u64, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    let _ = to.shutdown(Shutdown::Write);
+    let _ = from.shutdown(Shutdown::Read);
+}
+
+// ---------------------------------------------------------------------------
+// Проверка: какой IP видят сайты
+// ---------------------------------------------------------------------------
+
+/// Проверить сервер и узнать внешний IP. Сначала прямое рукопожатие с сервером —
+/// чтобы назвать понятную причину, если что-то не так; потом запрос через VPN.
+pub fn check(server: &Server) -> Status {
+    if let Err(e) = connect_via(server, "ipwho.is", 443) {
+        return Status::Error { message: describe_error(&e) };
+    }
+    let body = crate::net::agent()
+        .get("https://ipwho.is/?fields=ip,country,flag,success")
+        .call()
+        .and_then(|mut r| r.body_mut().read_to_string());
+    match body.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()) {
+        Some(v) if v["success"].as_bool() != Some(false) => Status::On {
+            ip: v["ip"].as_str().unwrap_or("").to_string(),
+            country: v["country"].as_str().unwrap_or("").to_string(),
+            flag: v["flag"]["emoji"].as_str().unwrap_or("").to_string(),
+        },
+        // Сервис IP не ответил, но сам VPN работает.
+        _ => Status::On { ip: String::new(), country: String::new(), flag: String::new() },
+    }
+}
+
+fn describe_error(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::ConnectionRefused => "сервер VPN отказал в соединении — проверьте адрес и порт".into(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "сервер VPN не отвечает".into(),
+        io::ErrorKind::NotFound => "адрес сервера VPN не найден".into(),
+        _ => e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new(link: &str) -> NewServer {
+        NewServer { link: link.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn parses_links() {
+        let s = parse_server(&new("socks5://user:p%40ss@vpn.example.com:1080")).unwrap();
+        assert_eq!((s.kind, s.host.as_str(), s.port, s.username.as_str(), s.password.as_str()), (Kind::Socks5, "vpn.example.com", 1080, "user", "p@ss"));
+        let s = parse_server(&new("http://[2001:db8::1]:3128/")).unwrap();
+        assert_eq!((s.kind, s.host.as_str(), s.port), (Kind::Http, "2001:db8::1", 3128));
+        assert!(parse_server(&new("https://x:1")).is_err());
+        assert!(parse_server(&new("socks5://host")).is_err());
+        assert!(parse_server(&new("vless://abc")).is_err());
+        let s = parse_server(&NewServer { kind: "socks5".into(), host: "1.2.3.4".into(), port: "1080".into(), ..Default::default() }).unwrap();
+        assert_eq!(s.name, "1.2.3.4:1080");
+    }
+
+    #[test]
+    fn local_addresses_bypass() {
+        for h in ["localhost", "127.0.0.1", "192.168.1.5", "10.0.0.1", "::1", "printer.local", "app.localhost"] {
+            assert!(is_local(h), "{h}");
+        }
+        for h in ["example.com", "8.8.8.8", "2001:db8::1"] {
+            assert!(!is_local(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn base64_matches_rfc() {
+        assert_eq!(base64(b"user:pass"), "dXNlcjpwYXNz");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+    }
+
+    /// Ретранслятор → сервер SOCKS5 с паролем → «сайт». Всё на 127.0.0.1, но адрес сайта
+    /// подаём как не локальный, чтобы проверить путь через сервер и блокировку при ошибке.
+    #[test]
+    fn relays_through_socks_with_auth() {
+        // «Сайт»: отвечает эхом.
+        let site = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site_port = site.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut c in site.incoming().flatten() {
+                thread::spawn(move || {
+                    let mut buf = [0u8; 64];
+                    while let Ok(n) = c.read(&mut buf) {
+                        if n == 0 || c.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        // Сервер VPN: SOCKS5 с логином user/secret; имя «site.test» ведёт на наш «сайт».
+        let vpn = TcpListener::bind("127.0.0.1:0").unwrap();
+        let vpn_port = vpn.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut c in vpn.incoming().flatten() {
+                thread::spawn(move || {
+                    let mut b = [0u8; 2];
+                    c.read_exact(&mut b).unwrap();
+                    let mut m = vec![0u8; b[1] as usize];
+                    c.read_exact(&mut m).unwrap();
+                    c.write_all(&[5, 2]).unwrap();
+                    let mut v = [0u8; 2];
+                    c.read_exact(&mut v).unwrap();
+                    let mut u = vec![0u8; v[1] as usize];
+                    c.read_exact(&mut u).unwrap();
+                    let mut pl = [0u8; 1];
+                    c.read_exact(&mut pl).unwrap();
+                    let mut p = vec![0u8; pl[0] as usize];
+                    c.read_exact(&mut p).unwrap();
+                    let ok = u == b"user" && p == b"secret";
+                    c.write_all(&[1, if ok { 0 } else { 1 }]).unwrap();
+                    if !ok {
+                        return;
+                    }
+                    let mut r = [0u8; 5];
+                    c.read_exact(&mut r).unwrap();
+                    let mut name = vec![0u8; r[4] as usize + 2];
+                    c.read_exact(&mut name).unwrap();
+                    assert_eq!(&name[..r[4] as usize], b"site.test");
+                    let up = TcpStream::connect(("127.0.0.1", site_port)).unwrap();
+                    c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+                    let (c2, u2) = (c.try_clone().unwrap(), up.try_clone().unwrap());
+                    thread::spawn(move || copy(c2, u2, None));
+                    copy(up, c, None);
+                });
+            }
+        });
+
+        start();
+        let relay_addr = relay_addr().unwrap();
+        let ask = |text: &[u8]| -> io::Result<Vec<u8>> {
+            let mut s = TcpStream::connect(relay_addr)?;
+            s.set_read_timeout(Some(Duration::from_secs(5)))?;
+            s.write_all(&[5, 1, 0])?;
+            let mut b = [0u8; 2];
+            s.read_exact(&mut b)?;
+            let mut req = vec![5, 1, 0, 3, 9];
+            req.extend_from_slice(b"site.test");
+            req.extend_from_slice(&443u16.to_be_bytes());
+            s.write_all(&req)?;
+            let mut r = [0u8; 10];
+            s.read_exact(&mut r)?;
+            if r[1] != 0 {
+                return Err(io::Error::other(format!("код {}", r[1])));
+            }
+            s.write_all(text)?;
+            let mut out = vec![0u8; text.len()];
+            s.read_exact(&mut out)?;
+            Ok(out)
+        };
+
+        let server = |password: &str| Server {
+            id: 1,
+            name: "test".into(),
+            kind: Kind::Socks5,
+            host: "127.0.0.1".into(),
+            port: vpn_port,
+            username: "user".into(),
+            password: password.into(),
+        };
+        set_route(Some(server("secret")));
+        assert_eq!(ask(b"hello").unwrap(), b"hello");
+        assert!(traffic().0 >= 5);
+
+        // Неверный пароль: соединение обрывается, а не идёт в обход.
+        set_route(Some(server("wrong")));
+        assert!(ask(b"leak?").is_err());
+
+        // Выключили VPN: «site.test» не существует в DNS — напрямую не открыть.
+        set_route(None);
+        assert!(ask(b"x").is_err());
+    }
+}
