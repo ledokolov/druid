@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>ИИ</title>
+  <link rel="stylesheet" href="ai.css">
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body class="loading">
+  <header class="head">
+    <div class="title">
+      <svg viewBox="0 0 16 16"><path d="M8 2.5 9.3 6.7 13.5 8 9.3 9.3 8 13.5 6.7 9.3 2.5 8 6.7 6.7z"/></svg>
+      <span>AI Mode</span>
+    </div>
+    <div class="seg" id="mode-seg" role="tablist" title="Как отвечает ИИ">
+      <button data-mode="api">Ответ</button>
+      <button data-mode="site">Сайт</button>
+    </div>
+    <div class="seg site-only" id="site-seg" title="Сайт чата">
+      <button data-site="deepseek">DeepSeek</button>
+      <button data-site="qwen">Qwen</button>
+    </div>
+    <div class="spacer"></div>
+    <button class="icon-btn api-only" id="new-chat" title="Новый чат">
+      <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>
+    </button>
+    <button class="icon-btn" id="open-settings" title="Настройки ИИ">
+      <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M14.2 8h-1.6M3.4 8H1.8M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1M12.4 12.4l-1.1-1.1M4.7 4.7 3.6 3.6"/></svg>
+    </button>
+    <button class="icon-btn" id="close" title="Закрыть панель">
+      <svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+    </button>
+  </header>
+
+  <!-- Чат через API -->
+  <main id="chat" class="chat api-only">
+    <div id="empty" class="empty">
+      <svg viewBox="0 0 16 16"><path d="M8 2.5 9.3 6.7 13.5 8 9.3 9.3 8 13.5 6.7 9.3 2.5 8 6.7 6.7z"/></svg>
+      <h2>Спросите что угодно</h2>
+      <p>Или наберите запрос в адресной строке и нажмите <kbd id="ai-hint">⌘↵</kbd> — поиск откроется во вкладке, а ответ появится здесь.</p>
+    </div>
+    <div id="setup" class="empty" hidden>
+      <svg viewBox="0 0 16 16"><path d="M10 2.5a3.5 3.5 0 1 1-2.6 5.8L3 12.7V14h1.5v-1.3H6v-1.4h1.3l.8-.8A3.5 3.5 0 0 1 10 2.5z"/></svg>
+      <h2>Подключите ИИ</h2>
+      <p>Чтобы ответы появлялись прямо здесь, укажите API-ключ DeepSeek, Qwen или OpenRouter — либо подключите бесплатную локальную Ollama.</p>
+      <button class="btn primary" id="setup-open">Настроить</button>
+      <button class="btn" id="setup-site">Открыть сайт чата</button>
+    </div>
+    <div id="messages" class="messages"></div>
+  </main>
+
+  <footer class="composer api-only">
+    <textarea id="input" rows="1" placeholder="Спросите что-нибудь…"></textarea>
+    <button class="send" id="send" title="Отправить (Enter)">
+      <svg class="i-send" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>
+      <svg class="i-stop" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/></svg>
+    </button>
+  </footer>
+
+  <!-- Настройки -->
+  <section id="settings" class="settings" hidden>
+    <h2>Настройки ИИ</h2>
+
+    <label class="field">
+      <span>Режим</span>
+      <select id="s-mode">
+        <option value="auto">Авто — API, если настроен, иначе сайт</option>
+        <option value="api">Только API (ответ в панели)</option>
+        <option value="site">Только сайт чата</option>
+      </select>
+    </label>
+
+    <fieldset>
+      <legend>API</legend>
+      <label class="field">
+        <span>Провайдер</span>
+        <select id="s-provider">
+          <option value="deepseek">DeepSeek</option>
+          <option value="qwen">Qwen (Alibaba Cloud)</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="ollama">Ollama (локально, бесплатно)</option>
+          <option value="custom">Другой OpenAI-совместимый</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Адрес API</span>
+        <input id="s-base" type="text" spellcheck="false" placeholder="https://api.example.com/v1">
+      </label>
+      <label class="field">
+        <span>Модель</span>
+        <input id="s-model" type="text" spellcheck="false" placeholder="model-name">
+      </label>
+      <label class="field">
+        <span>API-ключ</span>
+        <input id="s-key" type="password" spellcheck="false" autocomplete="off" placeholder="sk-…">
+      </label>
+      <div class="key-row" id="key-row" hidden>
+        <span>Ключ сохранён на этом компьютере.</span>
+        <button class="link" id="s-clear-key">Удалить ключ</button>
+      </div>
+      <p class="hint" id="s-hint"></p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Сайт чата</legend>
+      <label class="field">
+        <span>Сайт</span>
+        <select id="s-site">
+          <option value="deepseek">chat.deepseek.com</option>
+          <option value="qwen">chat.qwen.ai</option>
+        </select>
+      </label>
+      <p class="hint">Вход — через свой аккаунт на сайте, ключ не нужен. Вопрос из адресной строки вписывается в чат автоматически.</p>
+    </fieldset>
+
+    <div class="actions">
+      <button class="btn" id="s-cancel">Отмена</button>
+      <button class="btn primary" id="s-save">Сохранить</button>
+    </div>
+  </section>
+
+  <script src="ai.js"></script>
+</body>
+</html>

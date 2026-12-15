@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Настройки</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #121318; --surface: #1b1c23; --surface-hover: #24262f; --border: #2a2c36;
+      --text: #e8e9ee; --muted: #8a8d99; --accent: #7c8cff; --accent-soft: rgba(124, 140, 255, .14); --accent-text: #0b0c10;
+      --danger: #e0436b;
+    }
+    * { box-sizing: border-box; margin: 0; }
+    html { background: var(--bg); }
+    body {
+      color: var(--text);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, sans-serif;
+      display: flex; min-height: 100vh;
+    }
+    [hidden] { display: none !important; }
+
+    /* ---------- боковое меню ---------- */
+    nav {
+      position: sticky; top: 0; align-self: flex-start;
+      width: 256px; height: 100vh; flex: none;
+      padding: 28px 16px;
+      box-shadow: inset -1px 0 0 var(--hairline);
+      overflow-y: auto;
+    }
+    nav h1 { display: flex; align-items: center; gap: 12px; font-size: 19px; font-weight: 700; padding: 0 8px 22px; }
+    .logo { width: 30px; height: 30px; border-radius: 8px; background: #0b0b10; display: grid; place-items: center; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), 0 2px 8px rgba(0,0,0,.25); }
+    .logo svg { width: 18px; height: 18px; }
+    .search {
+      width: 100%; height: 36px; padding: 0 12px 0 34px; margin-bottom: 14px;
+      background: var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238a8d99' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='7.25' cy='7.25' r='4.25'/%3E%3Cpath d='m10.25 10.25 2.75 2.75'/%3E%3C/svg%3E") 11px center / 15px no-repeat;
+      border: 0; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--hairline);
+      color: var(--text); font: inherit; font-size: 13px; outline: none;
+      transition: box-shadow .15s;
+    }
+    .search:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+    nav a {
+      display: flex; align-items: center; gap: 12px;
+      height: 36px; padding: 0 10px; border-radius: 9px; margin-bottom: 1px;
+      color: var(--text-2); text-decoration: none; font-size: 13.5px; font-weight: 500; cursor: pointer;
+      transition: background .15s, color .15s;
+    }
+    nav a:hover { background: var(--fill); color: var(--text); }
+    nav a.on { background: var(--fill-hover); color: var(--text); font-weight: 600; }
+    nav a.on svg { color: var(--accent); opacity: 1; }
+    nav a svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: .8; }
+
+    /* ---------- разделы ---------- */
+    main { flex: 1; min-width: 0; padding: 44px 48px 96px; }
+    .pane { max-width: 740px; }
+    .pane > h2 { font-size: 30px; font-weight: 700; letter-spacing: -.025em; line-height: 1.15; margin-bottom: 26px; }
+    h3 { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; margin: 34px 0 12px 4px; }
+    .card { background: var(--surface); border-radius: 16px; box-shadow: inset 0 0 0 1px var(--hairline), 0 1px 2px rgba(0,0,0,.08); }
+    .card + .card { margin-top: 14px; }
+    .row { display: flex; align-items: center; gap: 20px; padding: 18px 20px; }
+    .row + .row { box-shadow: inset 0 1px 0 var(--hairline); }
+    .row .text { flex: 1; min-width: 0; }
+    .block { padding: 18px 20px 20px; }
+    .block + .row, .row + .block, .block + .block { box-shadow: inset 0 1px 0 var(--hairline); }
+    .title { font-size: 14px; font-weight: 600; line-height: 1.4; }
+    .sub { color: var(--muted); font-size: 13px; line-height: 1.5; margin-top: 2px; }
+    .block .sub { margin-bottom: 16px; }
+    .muted { color: var(--muted); }
+    .kbd { display: inline-block; padding: 0 6px; min-width: 20px; text-align: center; line-height: 19px; border-radius: 6px; background: var(--fill-hover); box-shadow: inset 0 -1px 0 var(--hairline-strong); color: var(--text-2); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; vertical-align: 1px; }
+    .pill:empty { display: none; }
+    .pill.ok { background: rgba(46, 160, 67, .16); color: #3fb950; }
+    .pill.no { background: var(--surface-hover); color: var(--muted); }
+
+    /* кнопки и поля */
+    .btn {
+      height: 36px; padding: 0 16px; border-radius: 10px; border: 0;
+      background: var(--fill); box-shadow: inset 0 0 0 1px var(--hairline);
+      color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    }
+    .btn:hover { background: var(--fill-hover); }
+    .btn.primary { background: var(--accent); box-shadow: 0 1px 2px rgba(0,0,0,.2), inset 0 1px 0 rgba(255,255,255,.18); color: var(--accent-text); font-weight: 600; }
+    .btn.primary:hover { filter: brightness(1.08); background: var(--accent); }
+    .btn.danger { color: var(--danger); }
+    .btn.danger.armed { background: var(--danger); box-shadow: none; color: #fff; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    select, input[type=text] {
+      height: 36px; padding: 0 12px; border-radius: 10px; border: 0;
+      background: var(--fill); box-shadow: inset 0 0 0 1px var(--hairline);
+      color: var(--text); font: inherit; font-size: 13px; outline: none;
+      transition: box-shadow .15s;
+    }
+    select {
+      -webkit-appearance: none; appearance: none; padding-right: 34px; min-width: 160px; cursor: pointer; font-weight: 500;
+      background: var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238a8d99' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.25 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E") right 10px center / 16px no-repeat;
+    }
+    select option { background: var(--surface); color: var(--text); }
+    select:hover, input[type=text]:hover { box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+    select:focus, input[type=text]:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+
+    .switch { position: relative; width: 44px; height: 26px; flex: none; }
+    .switch input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; z-index: 1; }
+    .switch span { position: absolute; inset: 0; border-radius: 13px; background: var(--hairline-strong); transition: background .2s var(--ease); pointer-events: none; }
+    .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .2s var(--ease); }
+    .switch input:checked + span { background: var(--accent); }
+    .switch input:checked + span::after { transform: translateX(18px); }
+    .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .switch input:disabled + span { opacity: .4; }
+
+    .choice { display: flex; flex-direction: column; gap: 8px; }
+    .opt {
+      display: flex; align-items: center; gap: 12px;
+      min-height: 44px; padding: 10px 14px; border-radius: 11px; cursor: pointer;
+      box-shadow: inset 0 0 0 1px var(--hairline);
+      transition: background .15s, box-shadow .15s;
+    }
+    .opt:hover { background: var(--fill); }
+    .opt.on { box-shadow: inset 0 0 0 1.5px var(--accent); background: var(--accent-soft); }
+    .opt input { accent-color: var(--accent); margin: 0; }
+    .opt .what { margin-left: auto; color: var(--muted); font-size: 12px; }
+    .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+    .check input { accent-color: var(--accent); margin: 0; }
+    .status { margin-top: 14px; padding: 11px 14px; border-radius: 11px; line-height: 1.5; background: var(--accent-soft); font-size: 13px; white-space: pre-wrap; }
+    .status.error { background: rgba(224, 67, 107, .12); color: var(--danger); }
+    .actions { display: flex; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+    .actions .spacer { flex: 1; }
+
+    /* темы */
+    .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .theme { border: 2px solid transparent; border-radius: 12px; padding: 0; background: none; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+    .theme.on { border-color: var(--accent); }
+    .theme .mini { height: 70px; border-radius: 10px; overflow: hidden; border: 1px solid var(--hairline); display: flex; flex-direction: column; }
+    .theme .mini .strip { height: 14px; }
+    .theme .mini .bar { height: 16px; display: flex; align-items: center; padding: 0 6px; }
+    .theme .mini .addr { height: 8px; flex: 1; border-radius: 4px; }
+    .theme .mini .page { flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; }
+    .theme .mini .dot { width: 9px; height: 9px; border-radius: 3px; }
+    .theme .name { display: block; padding: 6px 4px 2px; font-size: 13px; }
+
+    /* VPN */
+    .vpn-hero { padding-top: 18px; padding-bottom: 18px; }
+    .vpn-shield { flex: none; width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; background: var(--fill); color: var(--muted); transition: background .2s var(--ease), color .2s var(--ease); }
+    .vpn-shield svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+    .vpn-shield .tick { opacity: 0; }
+    .vpn-shield.on { background: rgba(34, 176, 125, .15); color: #22b07d; }
+    .vpn-shield.on .tick { opacity: 1; }
+    .vpn-shield.connecting { background: var(--accent-soft); color: var(--accent); animation: vpn-pulse 1.2s ease-in-out infinite; }
+    .vpn-shield.error { background: rgba(224, 67, 107, .12); color: var(--danger); }
+    @keyframes vpn-pulse { 50% { opacity: .5; } }
+    #vpn-sub.on { color: #22b07d; }
+    #vpn-sub.error { color: var(--danger); }
+    .vpn-server { display: flex; align-items: center; gap: 14px; padding: 14px 20px; cursor: pointer; }
+    .vpn-server + .vpn-server { box-shadow: inset 0 1px 0 var(--hairline); }
+    .vpn-server:hover { background: var(--fill); }
+    .vpn-server .radio { flex: none; width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--hairline-strong); transition: box-shadow .15s var(--ease); }
+    .vpn-server.on .radio { box-shadow: inset 0 0 0 5.5px var(--accent); }
+    .vpn-server .text { flex: 1; min-width: 0; }
+    .vpn-server .meta { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    .vpn-server .tag { flex: none; padding: 2px 8px; border-radius: 6px; background: var(--fill-hover); color: var(--text-2); font-size: 11px; font-weight: 600; letter-spacing: .03em; }
+    .vpn-server .btn { height: 30px; padding: 0 12px; }
+    .vpn-form { display: flex; flex-direction: column; gap: 12px; }
+    .vpn-form .wide { width: 100%; }
+    .vpn-form .grid { display: grid; grid-template-columns: 120px 1fr 96px; gap: 10px; }
+    .vpn-form .grid input, .vpn-form .grid select { min-width: 0; width: 100%; }
+    .vpn-form #vpn-user { grid-column: 1 / 3; }
+    .vpn-form #vpn-name { grid-column: 1 / 4; }
+    .vpn-form .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
+    .vpn-form .or::before, .vpn-form .or::after { content: ""; flex: 1; height: 1px; background: var(--hairline); }
+    input[type=password] { height: 36px; padding: 0 12px; border-radius: 10px; border: 0; background: var(--fill); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text); font: inherit; font-size: 13px; outline: none; transition: box-shadow .15s; }
+    input[type=password]:hover { box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+    input[type=password]:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+
+    .accents { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .swatch { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--hairline); cursor: pointer; padding: 0; }
+    .swatch.on { box-shadow: 0 0 0 2px var(--text); }
+    .swatch.theme-accent { display: grid; place-items: center; font-size: 11px; color: var(--accent-text); font-weight: 700; }
+    .custom { display: flex; align-items: center; gap: 8px; margin-left: 6px; color: var(--muted); font-size: 13px; cursor: pointer; }
+    .custom input { width: 34px; height: 30px; border: 0; padding: 0; background: none; cursor: pointer; }
+
+    .layout { border: 2px solid var(--hairline); border-radius: 13px; padding: 10px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+    .layout.on { border-color: var(--accent); }
+    .layout .scheme { height: 52px; border-radius: 6px; border: 1px solid var(--hairline); overflow: hidden; display: flex; flex-direction: column; background: var(--surface); }
+    .scheme .r { display: flex; align-items: center; gap: 3px; padding: 0 5px; height: 14px; border-bottom: 1px solid var(--hairline); }
+    .scheme .t { width: 18px; height: 6px; border-radius: 2px; background: var(--muted); opacity: .6; }
+    .scheme .i { width: 6px; height: 6px; border-radius: 2px; background: var(--muted); opacity: .6; }
+    .scheme .a { flex: 1; height: 6px; border-radius: 3px; background: var(--hairline); }
+    .scheme .a.short { flex: 0 0 34%; }
+    .layout .name { display: block; margin-top: 8px; font-size: 13px; font-weight: 600; }
+    .layout .desc { display: block; color: var(--muted); font-size: 12px; }
+
+    /* фоны новой вкладки */
+    .bgs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .bg { position: relative; height: 72px; border-radius: 10px; border: 2px solid transparent; cursor: pointer; overflow: hidden; padding: 0; font: inherit; box-shadow: inset 0 0 0 1px var(--hairline); }
+    .bg.on { border-color: var(--accent); }
+    .bg span {
+      position: absolute; left: 6px; bottom: 5px; padding: 1px 7px; border-radius: 999px;
+      background: rgba(0, 0, 0, .45); color: #fff; font-size: 11.5px;
+    }
+    .bg.upload { background: var(--bg); border: 2px dashed var(--hairline); box-shadow: none; color: var(--muted); display: grid; place-items: center; font-size: 12.5px; }
+    .bg.upload:hover { color: var(--text); border-color: var(--muted); }
+
+    /* город */
+    .city-search { display: flex; gap: 10px; }
+    .city-search input { flex: 1; }
+    .cities { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+    .city { display: flex; gap: 8px; align-items: baseline; padding: 10px 14px; box-shadow: inset 0 0 0 1px var(--hairline); border-radius: 11px; cursor: pointer; }
+    .city:hover { background: var(--fill); }
+    .city .where { color: var(--muted); font-size: 12.5px; }
+
+    /* плагины */
+    .plugin { display: flex; align-items: flex-start; gap: 14px; padding: 14px 18px; }
+    .plugin + .plugin { box-shadow: inset 0 1px 0 var(--hairline); }
+    .plugin .icon { width: 38px; height: 38px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-weight: 700; flex: none; }
+    .plugin .text { flex: 1; min-width: 0; }
+    .plugin .meta { color: var(--muted); font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .plugin .err { color: var(--danger); font-size: 12.5px; margin-top: 4px; }
+    .plugin .switch { margin-top: 6px; }
+    .empty { padding: 22px 18px; color: var(--muted); }
+    pre {
+      margin-top: 10px; padding: 12px 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--hairline);
+      font: 12px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-x: auto; color: var(--text);
+    }
+    code { font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; padding: 1px 5px; border-radius: 5px; background: var(--bg); border: 1px solid var(--hairline); }
+    .warn { padding: 10px 14px; border-radius: 10px; background: rgba(255, 176, 32, .1); color: #e7a33e; font-size: 13px; }
+
+    .keys { display: grid; grid-template-columns: 1fr auto; gap: 6px 24px; margin-top: 8px; font-size: 13px; }
+    .keys span:nth-child(even) { color: var(--muted); }
+
+    .search-miss { padding: 40px 0; color: var(--muted); }
+    body.finding .pane > h2 { font-size: 18px; margin: 18px 0 12px; }
+    body.finding h3 { display: none; }
+
+    @media (max-width: 760px) {
+      nav { width: 190px; }
+      main { padding: 28px 20px 60px; }
+      .bgs { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+  <link rel="stylesheet" href="backgrounds.css">
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body>
+  <nav>
+    <h1><span class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.5h4.5a7.5 7.5 0 0 1 0 15H6z"/><circle cx="11" cy="12" r="1.6" fill="#8b93ff" stroke="none"/></svg></span>Настройки</h1>
+    <input id="find" class="search" type="search" placeholder="Поиск настроек">
+    <div id="nav"></div>
+  </nav>
+
+  <main>
+    <!-- ================= Основные ================= -->
+    <section class="pane" data-pane="general" data-title="Основные" data-icon="general">
+      <h2>Основные</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text">
+            <div class="title">Браузер по умолчанию <span id="def-pill" class="pill"></span></div>
+            <div class="sub" id="def-sub"></div>
+          </div>
+          <button class="btn primary" id="def-btn">Сделать по умолчанию</button>
+        </div>
+        <div class="row">
+          <div class="text"><div class="title">Предлагать на новой вкладке</div><div class="sub">Пока Druid не браузер по умолчанию, на новой вкладке будет кнопка, чтобы им стать.</div></div>
+          <label class="switch"><input type="checkbox" data-setting="default_browser_prompt"><span></span></label>
+        </div>
+      </div>
+
+      <h3>При запуске</h3>
+      <div class="card"><div class="block">
+        <div class="choice" id="startup"></div>
+      </div></div>
+
+      <h3>Поиск</h3>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="title">Поисковая система</div><div class="sub">Ищет то, что вы вводите в адресную строку.</div></div>
+          <select id="engine"></select>
+        </div>
+        <div class="row">
+          <div class="text"><div class="title">Подсказки при наборе</div><div class="sub">Набранный текст отправляется поисковику, чтобы показать подсказки. Адреса сайтов не отправляются никогда.</div></div>
+          <label class="switch"><input type="checkbox" data-setting="search_suggestions"><span></span></label>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= Внешний вид ================= -->
+    <section class="pane" data-pane="appearance" data-title="Внешний вид" data-icon="appearance" hidden>
+      <h2>Внешний вид</h2>
+      <div class="card">
+        <div class="block">
+          <div class="title">Тема</div>
+          <div class="sub">Цвета панели, новой вкладки, ИИ-панели и настроек.</div>
+          <div class="grid3" id="themes"></div>
+        </div>
+        <div class="block">
+          <div class="title">Цвет акцента</div>
+          <div class="sub">Кнопки, выделение и индикаторы. По умолчанию — свой у каждой темы.</div>
+          <div class="accents" id="accents"></div>
+        </div>
+        <div class="block">
+          <div class="title">Раскладка</div>
+          <div class="sub">Где находятся вкладки и адресная строка.</div>
+          <div class="grid3" id="layouts"></div>
+        </div>
+      </div>
+      <h3>Страницы</h3>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="title">Тёмные сайты</div><div class="sub">Светлые страницы показываются тёмными. Сайты, у которых уже есть тёмная тема, остаются как есть.</div></div>
+          <label class="switch"><input type="checkbox" data-setting="dark_sites"><span></span></label>
+        </div>
+        <div class="row">
+          <div class="text"><div class="title">Панель закладок</div><div class="sub">Полоска закладок под адресной строкой. Правый клик по закладке — открыть или удалить. <span class="kbd" data-mac="⌘⇧B" data-pc="Ctrl+Shift+B"></span></div></div>
+          <label class="switch"><input type="checkbox" data-setting="bookmarks_bar"><span></span></label>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= Новая вкладка ================= -->
+    <section class="pane" data-pane="newtab" data-title="Новая вкладка" data-icon="newtab" hidden>
+      <h2>Новая вкладка</h2>
+      <div class="card">
+        <div class="block">
+          <div class="title">Фон</div>
+          <div class="sub">Свою картинку можно загрузить с компьютера: PNG, JPEG, WebP или GIF до 15 МБ.</div>
+          <div class="bgs" id="bgs"></div>
+          <input type="file" id="bg-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+          <div id="bg-status" class="status" hidden></div>
+        </div>
+        <div class="row">
+          <div class="text"><div class="title">Ярлыки сайтов</div><div class="sub">Плитки быстрого доступа под часами.</div></div>
+          <label class="switch"><input type="checkbox" data-setting="newtab_shortcuts"><span></span></label>
+        </div>
+      </div>
+
+      <h3>Регион и погода</h3>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="title">Погода на новой вкладке</div><div class="sub">Данные — Open-Meteo, без ключей и регистрации. Сервису передаются только координаты выбранного города.</div></div>
+          <label class="switch"><input type="checkbox" data-setting="newtab_weather"><span></span></label>
+        </div>
+        <div class="block">
+          <div class="title">Город</div>
+          <div class="sub" id="region-now">Город не выбран.</div>
+          <form class="city-search" id="city-form">
+            <input type="text" id="city-q" placeholder="Например, Казань" autocomplete="off">
+            <button class="btn" type="submit">Найти</button>
+            <button class="btn" type="button" id="city-clear" hidden>Убрать</button>
+          </form>
+          <div class="cities" id="cities"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= Вкладки ================= -->
+    <section class="pane" data-pane="tabs" data-title="Вкладки" data-icon="tabs" hidden>
+      <h2>Вкладки</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text">
+            <div class="title">Усыплять фоновые вкладки через</div>
+            <div class="sub">Спящая вкладка не занимает память, а её значок становится полумесяцем. При нехватке памяти вкладки засыпают через минуту. Вкладки, где играет звук или видео, не засыпают.</div>
+          </div>
+          <select id="sleep"></select>
+        </div>
+        <div class="row">
+          <div class="text"><div class="title">Освободить память сейчас</div><div class="sub">Усыпить все фоновые вкладки. Они проснутся, когда вы на них переключитесь.</div></div>
+          <button class="btn" id="sleep-now">Усыпить фоновые</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= Конфиденциальность ================= -->
+    <section class="pane" data-pane="privacy" data-title="Конфиденциальность" data-icon="privacy" hidden>
+      <h2>Конфиденциальность</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="title">Global Privacy Control</div><div class="sub">Сообщать сайтам, что вы против продажи и передачи ваших данных. В ряде стран сайты обязаны это соблюдать.</div></div>
+          <label class="switch"><input type="checkbox" data-setting="gpc"><span></span></label>
+        </div>
+        <div class="row">
+          <div class="text"><div class="title">Сохранять историю</div><div class="sub">Посещённые страницы запоминаются для подсказок в адресной строке. Хранится только на этом компьютере.</div></div>
+          <label class="switch"><input type="checkbox" data-setting="save_history"><span></span></label>
+        </div>
+        <div class="row">
+          <div class="text"><div class="title">Очистить историю</div><div class="sub" id="history-count"></div></div>
+          <button class="btn danger" id="clear-history">Очистить</button>
+        </div>
+      </div>
+      <p class="sub" style="margin-top:14px">Druid не собирает статистику и ничего не отправляет разработчикам. В сеть уходят только запросы к поисковику, к сервису погоды (если выбран город), к ИИ-провайдеру (если он настроен) и проверка обновлений.</p>
+    </section>
+
+    <!-- ================= VPN ================= -->
+    <section class="pane" data-pane="vpn" data-title="VPN" data-icon="vpn" hidden>
+      <h2>VPN</h2>
+      <div class="card">
+        <div class="row vpn-hero">
+          <div class="vpn-shield" id="vpn-shield"><svg viewBox="0 0 16 16"><path d="M8 2 13 3.9v3.6c0 3-2.1 5.4-5 6.5-2.9-1.1-5-3.5-5-6.5V3.9z"/><path class="tick" d="m5.6 8 1.7 1.7 3.1-3.4"/></svg></div>
+          <div class="text"><div class="title" id="vpn-title">VPN выключен</div><div class="sub" id="vpn-sub"></div></div>
+          <label class="switch"><input type="checkbox" id="vpn-on"><span></span></label>
+        </div>
+        <div class="row" id="vpn-traffic-row" hidden>
+          <div class="text"><div class="title">Трафик через VPN</div><div class="sub" id="vpn-traffic"></div></div>
+          <button class="btn" id="vpn-check">Проверить</button>
+        </div>
+      </div>
+
+      <h3>Серверы</h3>
+      <div class="card" id="vpn-servers"></div>
+
+      <h3>Добавить сервер</h3>
+      <div class="card"><div class="block">
+        <div class="sub">Вставьте ссылку от вашего VPN-провайдера или заполните поля. Подходят серверы SOCKS5 и HTTP-прокси, с логином и паролем или без. Пароль хранится только на этом компьютере.</div>
+        <div class="vpn-form">
+          <input type="text" id="vpn-link" placeholder="socks5://логин:пароль@сервер:1080" spellcheck="false" autocomplete="off" class="wide">
+          <div class="or"><span>или по полям</span></div>
+          <div class="grid">
+            <select id="vpn-kind"><option value="socks5">SOCKS5</option><option value="http">HTTP</option></select>
+            <input type="text" id="vpn-host" placeholder="Адрес сервера" spellcheck="false" autocomplete="off">
+            <input type="text" id="vpn-port" placeholder="Порт" inputmode="numeric" autocomplete="off">
+            <input type="text" id="vpn-user" placeholder="Логин (необязательно)" spellcheck="false" autocomplete="off">
+            <input type="password" id="vpn-pass" placeholder="Пароль" autocomplete="new-password">
+            <input type="text" id="vpn-name" placeholder="Название, например «Нидерланды»" autocomplete="off">
+          </div>
+        </div>
+        <div class="actions">
+          <span class="sub" id="vpn-err" style="color:var(--danger);margin:0" hidden></span>
+          <span class="spacer"></span>
+          <button class="btn primary" id="vpn-add">Добавить</button>
+        </div>
+      </div></div>
+      <p class="sub" style="margin-top:14px">Через VPN идут все страницы, ИИ-панель, подсказки, погода и обновления. Если сервер недоступен, сайты не откроются в обход — так ваш настоящий IP не утечёт. Адреса этого компьютера и домашней сети (localhost, 192.168.*, 10.*) всегда открываются напрямую.</p>
+    </section>
+
+    <!-- ================= Закладки и история ================= -->
+    <section class="pane" data-pane="bookmarks" data-title="Закладки и история" data-icon="bookmarks" hidden>
+      <h2>Закладки и история</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="title">Все закладки и история</div><div class="sub">Поиск, переименование и удаление. <span class="kbd" data-mac="⌘Y" data-pc="Ctrl+H"></span></div></div>
+          <button class="btn" id="open-library">Открыть</button>
+        </div>
+      </div>
+      <h3>Импорт</h3>
+      <div class="card"><div class="block">
+        <div class="title">Импорт из другого браузера</div>
+        <div class="sub">Закладки с папками и история из Chrome, Edge, Brave, Яндекс Браузера, Vivaldi, Chromium и Arc. Повторный импорт ничего не дублирует.</div>
+        <div id="import-sources" class="choice"><span class="muted">Ищу браузеры…</span></div>
+        <div class="actions" id="import-actions" hidden>
+          <label class="check"><input type="checkbox" id="imp-bookmarks" checked> Закладки</label>
+          <label class="check"><input type="checkbox" id="imp-history" checked> История</label>
+          <span class="spacer"></span>
+          <button class="btn primary" id="import-run">Импортировать</button>
+        </div>
+        <div id="import-status" class="status" hidden></div>
+      </div></div>
+    </section>
+
+    <!-- ================= ИИ ================= -->
+    <section class="pane" data-pane="ai" data-title="ИИ" data-icon="ai" hidden>
+      <h2>ИИ</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="title">ИИ-панель</div><div class="sub">Провайдер, ключ API и режим «Ответ / Сайт» настраиваются шестерёнкой в самой панели. Ключ хранится только на этом компьютере. <span class="kbd" data-mac="⌘⇧A" data-pc="Ctrl+Shift+A"></span></div></div>
+          <button class="btn" id="open-ai">Открыть панель</button>
+        </div>
+        <div class="row">
+          <div class="text"><div class="title">Спросить ИИ из адресной строки</div><div class="sub">Наберите вопрос и нажмите <span class="kbd" data-mac="⌘↵" data-pc="Ctrl+↵"></span>: результаты поиска откроются во вкладке, ответ — в панели.</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= Плагины ================= -->
+    <section class="pane" data-pane="plugins" data-title="Плагины" data-icon="plugins" hidden>
+      <h2>Плагины</h2>
+      <div class="warn">Плагин может читать и менять страницы, на которых работает. Ставьте только те, которым доверяете.</div>
+      <h3>Установленные</h3>
+      <div class="card" id="plugin-list"></div>
+      <div class="actions">
+        <button class="btn" id="plugins-folder">Открыть папку плагинов</button>
+        <button class="btn" id="plugins-reload">Перечитать</button>
+      </div>
+      <h3>Как написать свой</h3>
+      <div class="card"><div class="block">
+        <div class="sub" style="margin-bottom:0">Создайте в папке плагинов папку, положите в неё <code>plugin.json</code> и скрипты, затем нажмите «Перечитать». Изменения появятся на страницах после их перезагрузки.</div>
+        <pre>{
+  "name": "Мой плагин",
+  "version": "1.0",
+  "description": "Что он делает",
+  "matches": ["*://*.example.com/*"],
+  "exclude": [],
+  "scripts": ["content.js"],
+  "styles": ["style.css"],
+  "run_at": "document_end"
+}</pre>
+        <div class="sub" style="margin:12px 0 0">
+          <code>matches</code> — на каких адресах работать (<code>&lt;all_urls&gt;</code> — везде), <code>run_at</code> — <code>document_start</code>, <code>document_end</code> или <code>document_idle</code>.
+          В скрипте доступен объект <code>druidPlugin</code>: <code>id</code>, <code>name</code>, <code>log(…)</code> и <code>storage.get(ключ, по умолчанию)</code>, <code>set</code>, <code>remove</code>.
+          Пример — плагин «Время чтения» в той же папке.
+        </div>
+      </div></div>
+    </section>
+
+    <!-- ================= Обновления ================= -->
+    <section class="pane" data-pane="updates" data-title="Обновления" data-icon="updates" hidden>
+      <h2>Обновления</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="title" id="upd-title">Druid</div><div class="sub" id="upd-status"></div></div>
+          <button class="btn" id="upd-btn">Проверить</button>
+        </div>
+        <div class="block" id="upd-notes-block" hidden><div id="upd-notes" class="status" style="margin:0"></div></div>
+        <div class="row" id="upd-auto-row">
+          <div class="text"><div class="title">Проверять автоматически</div><div class="sub">При запуске и каждые 6 часов. Устанавливается только после нажатия кнопки, а файл проверяется по цифровой подписи.</div></div>
+          <label class="switch"><input type="checkbox" data-setting="auto_update"><span></span></label>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= О браузере ================= -->
+    <section class="pane" data-pane="about" data-title="О браузере" data-icon="about" hidden>
+      <h2>О браузере</h2>
+      <div class="card">
+        <div class="block">
+          <div style="display:flex;align-items:center;gap:14px"><span class="logo" style="width:44px;height:44px;border-radius:11px"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="width:26px;height:26px"><path d="M6 4.5h4.5a7.5 7.5 0 0 1 0 15H6z"/><circle cx="11" cy="12" r="1.6" fill="#8b93ff" stroke="none"/></svg></span><div class="title" style="font-size:18px">Druid</div></div>
+          <div class="sub" id="about-version" style="margin:2px 0 10px"></div>
+          <div class="sub" style="margin:0">Лёгкий браузер на Rust поверх системного движка: WebKit на macOS и Linux, WebView2 на Windows. Спящие вкладки, ИИ-панель, темы и плагины.</div>
+        </div>
+        <div class="block">
+          <div class="title">Горячие клавиши</div>
+          <div class="keys" id="keys-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="search-miss" id="find-miss" hidden>Ничего не нашлось.</div>
+  </main>
+  <script src="settings.js"></script>
+</body>
+</html>

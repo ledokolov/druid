@@ -1,0 +1,19 @@
+/* Фоны новой вкладки. Используются и на самой странице, и в превью в настройках. */
+.bg-none { background: var(--bg); }
+.bg-aurora {
+  background:
+    radial-gradient(ellipse at 18% 22%, rgba(76, 110, 245, .45), transparent 55%),
+    radial-gradient(ellipse at 82% 28%, rgba(18, 184, 134, .38), transparent 55%),
+    radial-gradient(ellipse at 50% 95%, rgba(174, 62, 201, .40), transparent 60%),
+    #0c0e16;
+}
+.bg-dusk { background: linear-gradient(165deg, #1d0f3f 0%, #4b2a7b 45%, #d9777a 100%); }
+.bg-forest { background: linear-gradient(165deg, #06231b 0%, #145a42 55%, #6fa784 100%); }
+.bg-ocean { background: linear-gradient(165deg, #071a2b 0%, #0f4c75 55%, #3282b8 100%); }
+.bg-sand { background: linear-gradient(165deg, #f9e3b4 0%, #f3b07c 60%, #d9725b 100%); }
+.bg-mono {
+  background:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, .09) 1px, transparent 0) 0 0 / 22px 22px,
+    #101114;
+}
+.bg-custom { background: #111 url("background-image") center / cover no-repeat; }

@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Новая вкладка</title>
+  <style>
+    :root { color-scheme: dark; --bg: #121318; --surface: #1b1c23; --text: #e8e9ee; --muted: #8a8d99; --accent: #7c8cff; --accent-text: #0b0c10; --border: #2a2c36; }
+    * { box-sizing: border-box; margin: 0; }
+    html, body { height: 100%; }
+    body {
+      display: grid; place-items: center;
+      background: radial-gradient(ellipse at 50% 30%, var(--surface) 0%, var(--bg) 60%);
+      color: var(--text);
+      font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, sans-serif;
+      overflow: hidden;
+    }
+    [hidden] { display: none !important; }
+    /* Поверх картинки текст белый и с тенью — иначе на светлом фоне его не видно. */
+    body.photo { color: #fff; --muted: rgba(255, 255, 255, .78); text-shadow: 0 1px 8px rgba(0, 0, 0, .45); }
+    body.photo::before { content: ""; position: fixed; inset: 0; background: rgba(0, 0, 0, .16); pointer-events: none; }
+
+    .wrap { position: relative; text-align: center; margin-top: -8vh; }
+    #time { font-size: 76px; font-weight: 300; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+    #date { margin-top: 6px; color: var(--muted); font-size: 15px; }
+    #date::first-letter { text-transform: uppercase; }
+
+    #weather {
+      display: inline-flex; align-items: center; gap: 10px;
+      margin-top: 16px; padding: 7px 14px 7px 10px; border-radius: 999px;
+      background: rgba(127, 127, 127, .14); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      color: inherit; text-decoration: none; cursor: pointer;
+    }
+    #weather:hover { background: rgba(127, 127, 127, .22); }
+    #weather svg { width: 26px; height: 26px; flex: none; filter: drop-shadow(0 1px 4px rgba(0,0,0,.25)); }
+    #weather .temp { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    #weather .what { color: var(--muted); }
+    #weather.ask .what { color: inherit; }
+
+    /* ---------- плитки сайтов ---------- */
+    .tiles-wrap { margin-top: 40px; }
+    .tiles { display: flex; flex-wrap: wrap; gap: 10px 14px; justify-content: center; max-width: 458px; margin: 0 auto; }
+    .tile {
+      position: relative;
+      display: flex; flex-direction: column; align-items: center; gap: 9px;
+      width: 104px; padding: 14px 6px 10px; border-radius: 16px;
+      color: inherit; text-decoration: none; font-size: 12.5px; font-weight: 500;
+      transition: background .15s, transform .15s;
+    }
+    .tile:hover { background: rgba(127, 127, 127, .14); }
+    .tile .ico {
+      width: 52px; height: 52px; border-radius: 15px;
+      display: grid; place-items: center;
+      background: rgba(255, 255, 255, .94);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, .22), inset 0 0 0 1px rgba(0, 0, 0, .06);
+      transition: transform .18s cubic-bezier(.2, .7, .2, 1);
+      overflow: hidden;
+    }
+    .tile:hover .ico { transform: translateY(-2px); }
+    .tile .ico img { width: 30px; height: 30px; object-fit: contain; display: block; }
+    .tile .ico.letter { color: #fff; font-size: 20px; font-weight: 650; text-shadow: none; box-shadow: 0 6px 18px rgba(0, 0, 0, .22); }
+    .tile .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tile .pin { position: absolute; top: 8px; left: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: 0; }
+
+    /* кнопки на плитке в режиме правки */
+    .tile .tool {
+      position: absolute; top: 4px; width: 24px; height: 24px; padding: 0;
+      display: none; place-items: center;
+      border: 0; border-radius: 50%;
+      background: var(--surface); color: var(--text); cursor: pointer; text-shadow: none;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, .3), inset 0 0 0 1px var(--hairline);
+    }
+    .tile .tool svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+    .tile .tool.del { right: 8px; }
+    .tile .tool.edit { left: 8px; }
+    .tile .tool:hover { background: var(--accent); color: var(--accent-text); }
+    .tile .tool.del:hover { background: #ef4f6f; color: #fff; }
+    body.editing .tile .tool { display: grid; }
+    body.editing .tile { background: rgba(127, 127, 127, .12); cursor: grab; }
+    body.editing .tile .pin { opacity: 1; }
+    body.editing .tile.dragging { opacity: .35; }
+    body.editing .tile.over { box-shadow: inset 0 0 0 2px var(--accent); }
+
+    .tile.add { cursor: pointer; display: none; }
+    body.editing .tile.add { display: flex; cursor: pointer; background: none; }
+    .tile.add .ico { background: rgba(127, 127, 127, .16); box-shadow: inset 0 0 0 1.5px rgba(127, 127, 127, .4); color: inherit; }
+    .tile.add .ico svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+
+    .tiles-bar { display: flex; justify-content: center; gap: 8px; margin-top: 14px; min-height: 30px; }
+    .pill {
+      height: 30px; padding: 0 14px; border-radius: 999px; border: 0;
+      display: inline-flex; align-items: center; gap: 7px;
+      background: rgba(127, 127, 127, .14); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      color: inherit; font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; text-shadow: inherit;
+    }
+    .pill:hover { background: rgba(127, 127, 127, .24); }
+    .pill svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .pill.primary { background: var(--accent); color: var(--accent-text); text-shadow: none; }
+    #tiles-edit { opacity: 0; transition: opacity .15s; }
+    .tiles-wrap:hover #tiles-edit, #tiles-edit:focus-visible { opacity: .85; }
+    body.editing #tiles-edit { display: none; }
+    body:not(.editing) #tiles-done, body:not(.editing) #tiles-reset { display: none; }
+
+    /* окно добавления и правки плитки */
+    #dialog-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: grid; place-items: center; z-index: 10; animation: fade .15s; }
+    @keyframes fade { from { opacity: 0; } }
+    .dialog {
+      width: 380px; padding: 22px; border-radius: 18px;
+      background: var(--surface); color: var(--text); text-shadow: none; text-align: left;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, .5), inset 0 0 0 1px var(--hairline);
+      animation: rise .2s cubic-bezier(.2, .7, .2, 1);
+    }
+    @keyframes rise { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+    .dialog h2 { font-size: 17px; font-weight: 650; margin-bottom: 16px; }
+    .dialog label { display: block; margin-bottom: 12px; font-size: 12.5px; color: var(--muted); font-weight: 500; }
+    .dialog input {
+      display: block; width: 100%; height: 38px; margin-top: 6px; padding: 0 12px;
+      border: 0; border-radius: 10px; outline: none;
+      background: var(--bg); color: var(--text); font: inherit; font-size: 14px;
+      box-shadow: inset 0 0 0 1px var(--hairline);
+    }
+    .dialog input:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+    .dialog .err { color: #ef4f6f; font-size: 12.5px; min-height: 18px; margin: -4px 0 6px; }
+    .dialog .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+    .dialog .btn { color: var(--text); background: var(--fill); height: 36px; padding: 0 16px; }
+    .dialog .btn.primary { background: var(--accent); color: var(--accent-text); }
+
+    /* предложение стать браузером по умолчанию */
+    #default {
+      position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 14px;
+      padding: 10px 10px 10px 16px; border-radius: 14px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--text); text-shadow: none;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, .3);
+      animation: drop .35s ease;
+      white-space: nowrap;
+    }
+    @keyframes drop { from { opacity: 0; transform: translate(-50%, -8px); } }
+    .btn {
+      height: 32px; padding: 0 14px; border-radius: 9px; border: 0;
+      background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer;
+    }
+    .btn:hover { color: var(--text); background: rgba(127, 127, 127, .14); }
+    .btn.primary { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+    .btn.primary:hover { filter: brightness(1.08); background: var(--accent); color: var(--accent-text); }
+
+    #customize {
+      position: fixed; right: 18px; bottom: 18px;
+      display: flex; align-items: center; gap: 8px;
+      height: 34px; padding: 0 14px 0 11px; border-radius: 999px; border: 0;
+      background: rgba(127, 127, 127, .16); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      color: inherit; font: inherit; font-size: 13px; cursor: pointer; text-shadow: inherit;
+      opacity: .75; transition: opacity .15s;
+    }
+    #customize:hover { opacity: 1; background: rgba(127, 127, 127, .24); }
+    #customize svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="backgrounds.css">
+</head>
+<body>
+  <div id="default" hidden>
+    <span>Сделать Druid браузером по умолчанию?</span>
+    <button class="btn primary" id="default-yes">Сделать</button>
+    <button class="btn" id="default-no">Не сейчас</button>
+  </div>
+
+  <div class="wrap">
+    <div id="time">--:--</div>
+    <div id="date"></div>
+    <a id="weather" hidden></a>
+    <div class="tiles-wrap" id="tiles-wrap">
+      <div class="tiles" id="tiles"></div>
+      <div class="tiles-bar">
+        <button class="pill" id="tiles-edit"><svg viewBox="0 0 16 16"><path d="M10.25 3.75 12.25 5.75 5.75 12.25h-2v-2z"/></svg>Изменить плитки</button>
+        <button class="pill" id="tiles-reset">Сбросить</button>
+        <button class="pill primary" id="tiles-done">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="dialog-scrim" hidden>
+    <form class="dialog" id="dialog" autocomplete="off">
+      <h2 id="dialog-title">Новая плитка</h2>
+      <label>Название<input id="tile-title" maxlength="40" placeholder="Например, Почта"></label>
+      <label>Адрес<input id="tile-url" placeholder="example.com" spellcheck="false"></label>
+      <div class="err" id="tile-err"></div>
+      <div class="row">
+        <button class="btn" type="button" id="dialog-cancel">Отмена</button>
+        <button class="btn primary" type="submit">Сохранить</button>
+      </div>
+    </form>
+  </div>
+
+  <button id="customize" title="Фон, погода и ярлыки">
+    <svg viewBox="0 0 16 16"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg>
+    Настроить
+  </button>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const send = (msg) => window.ipc && window.ipc.postMessage(JSON.stringify(msg));
+
+      function tick() {
+        const now = new Date();
+        $('time').textContent = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+        $('date').textContent = now.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+      }
+      tick();
+      setInterval(tick, 1000);
+
+      // Значки погоды: солнце/луна, облака, дождь, снег, гроза, туман.
+      const SUN = '<circle cx="16" cy="16" r="6" fill="#ffcc4d"/><g stroke="#ffcc4d" stroke-width="2" stroke-linecap="round"><path d="M16 3v3M16 26v3M3 16h3M26 16h3M6.8 6.8l2.1 2.1M23.1 23.1l2.1 2.1M6.8 25.2l2.1-2.1M23.1 8.9l2.1-2.1"/></g>';
+      const MOON = '<path d="M21 22.5A9 9 0 0 1 12.5 8a9 9 0 1 0 13 11.6 9 9 0 0 1-4.5 2.9z" fill="#e9e3c8"/>';
+      const CLOUD = (y = 0, c = '#e8ecf3') => `<path transform="translate(0 ${y})" d="M10 25h13.5a5.5 5.5 0 0 0 .6-11A7.5 7.5 0 0 0 9.7 15.6 4.8 4.8 0 0 0 10 25z" fill="${c}"/>`;
+      const DROPS = '<g stroke="#6cb6ff" stroke-width="2" stroke-linecap="round"><path d="M12 27l-1 3M17 27l-1 3M22 27l-1 3"/></g>';
+      const FLAKES = '<g fill="#fff"><circle cx="11" cy="28.5" r="1.4"/><circle cx="16.5" cy="29.5" r="1.4"/><circle cx="22" cy="28.5" r="1.4"/></g>';
+      function icon(name, day) {
+        const sky = day ? SUN : MOON;
+        const small = (s) => `<g transform="translate(-5 -5) scale(.8)">${s}</g>`;
+        const body = {
+          clear: sky,
+          partly: small(sky) + CLOUD(3),
+          cloudy: CLOUD(1, '#cfd6e2') + CLOUD(3),
+          fog: CLOUD(-2) + '<g stroke="#cfd6e2" stroke-width="2" stroke-linecap="round"><path d="M7 26h18M10 30h12"/></g>',
+          drizzle: CLOUD(-2) + DROPS,
+          rain: CLOUD(-2, '#b9c3d3') + DROPS,
+          snow: CLOUD(-2) + FLAKES,
+          storm: CLOUD(-3, '#9aa6ba') + '<path d="M17 21l-4 6h4l-2 5 6-7h-4l2-4z" fill="#ffcc4d"/>',
+        }[name] || CLOUD(0);
+        return `<svg viewBox="0 0 32 32">${body}</svg>`;
+      }
+
+      function render(s) {
+        // Фон
+        const cls = ['bg-' + s.background];
+        if (!['none', 'sand'].includes(s.background)) cls.push('photo');
+        if (document.body.classList.contains('editing')) cls.push('editing');
+        document.body.className = cls.join(' ');
+        if (s.background === 'custom') document.body.style.backgroundImage = `url("background-image?${Date.now()}")`;
+        else document.body.style.backgroundImage = '';
+
+        $('tiles-wrap').hidden = !s.shortcuts;
+        renderTiles(s.tiles || [], s.max_tiles || 8);
+
+        // Погода
+        const w = $('weather');
+        w.className = '';
+        if (!s.show_weather) {
+          w.hidden = true;
+        } else if (!s.region) {
+          w.hidden = false;
+          w.className = 'ask';
+          w.innerHTML = icon('partly', true) + '<span class="what">Выберите город, чтобы видеть погоду</span>';
+        } else if (!s.weather) {
+          w.hidden = false;
+          w.innerHTML = '<span class="what"></span>';
+          w.querySelector('.what').textContent = s.region.name + ' · загружаю погоду…';
+        } else {
+          w.hidden = false;
+          const t = Math.round(s.weather.temperature);
+          w.innerHTML = icon(s.weather.icon, s.weather.is_day) + '<span class="temp"></span><span class="what"></span>';
+          w.querySelector('.temp').textContent = (t > 0 ? '+' : '') + t + '°';
+          w.querySelector('.what').textContent = `${s.region.name} · ${s.weather.description}`;
+          w.title = (s.weather.feels_like == null ? '' : `Ощущается как ${Math.round(s.weather.feels_like)}°, `) + `ветер ${Math.round(s.weather.wind)} м/с`;
+        }
+
+        $('default').hidden = !s.ask_default;
+      }
+
+      $('weather').onclick = () => send({ type: 'open_settings', section: 'newtab' });
+      $('customize').onclick = () => send({ type: 'open_settings', section: 'newtab' });
+      $('default-yes').onclick = () => { $('default').hidden = true; send({ type: 'set_default_browser' }); };
+      $('default-no').onclick = () => { $('default').hidden = true; send({ type: 'dismiss_default_prompt' }); };
+
+      // ---------- плитки ----------
+
+      const COLORS = ['#3b82f6', '#16a34a', '#db2777', '#ea580c', '#d97706', '#7c3aed', '#0891b2', '#dc2626'];
+      const site = (url) => { try { return new URL(url).origin; } catch (_) { return ''; } };
+      const svg = (d) => `<svg viewBox="0 0 16 16"><path d="${d}"/></svg>`;
+      let tiles = [];
+
+      function tileLetter(t) {
+        let hash = 0;
+        for (const ch of site(t.url)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+        const b = document.createElement('span');
+        b.className = 'ico letter';
+        b.style.background = COLORS[hash % COLORS.length];
+        b.textContent = (t.title.trim()[0] || '?').toUpperCase();
+        return b;
+      }
+
+      // Иконка сайта: сохранённая, затем apple-touch-icon (она крупнее), затем favicon.ico.
+      // Пока картинка грузится (или если её нет) — цветная буква.
+      function tileIcon(t) {
+        const origin = site(t.url);
+        const tries = [t.icon, origin && origin + '/apple-touch-icon.png', origin && origin + '/favicon.ico'].filter(Boolean);
+        const placeholder = tileLetter(t);
+        if (!tries.length) return placeholder;
+        const img = new Image();
+        img.alt = '';
+        img.referrerPolicy = 'no-referrer';
+        img.draggable = false;
+        let i = 0;
+        img.onerror = () => {
+          i += 1;
+          if (i < tries.length) img.src = tries[i];
+        };
+        img.onload = () => {
+          // Крошечные картинки-заглушки (1×1) считаем неудачей.
+          if (img.naturalWidth < 8) { img.onerror(); return; }
+          const box = document.createElement('span');
+          box.className = 'ico';
+          box.append(img);
+          placeholder.replaceWith(box);
+        };
+        img.src = tries[0];
+        return placeholder;
+      }
+
+      function renderTiles(list, max) {
+        tiles = list;
+        const el = $('tiles');
+        el.textContent = '';
+        for (const t of list) {
+          const a = document.createElement('a');
+          a.className = 'tile';
+          a.href = t.url;
+          a.title = t.url;
+          a.dataset.url = t.url;
+          a.draggable = true;
+          const name = document.createElement('span');
+          name.className = 'name';
+          name.textContent = t.title;
+          const pin = document.createElement('span');
+          pin.className = 'pin';
+          pin.hidden = !t.pinned;
+          const edit = document.createElement('button');
+          edit.className = 'tool edit';
+          edit.title = 'Изменить';
+          edit.innerHTML = svg('M10.25 3.75 12.25 5.75 5.75 12.25h-2v-2z');
+          edit.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openDialog(t); };
+          const del = document.createElement('button');
+          del.className = 'tool del';
+          del.title = 'Убрать';
+          del.innerHTML = svg('m4.5 4.5 7 7M11.5 4.5l-7 7');
+          del.onclick = (e) => { e.preventDefault(); e.stopPropagation(); send({ type: 'tile_remove', url: t.url }); };
+          a.append(tileIcon(t), name, pin, edit, del);
+          a.addEventListener('click', (e) => {
+            if (document.body.classList.contains('editing')) { e.preventDefault(); openDialog(t); }
+          });
+          dragHandlers(a);
+          el.append(a);
+        }
+        if (list.length < max) {
+          const add = document.createElement('a');
+          add.className = 'tile add';
+          add.href = '#';
+          add.innerHTML = `<span class="ico">${svg('M8 3.5v9M3.5 8h9')}</span><span class="name">Добавить</span>`;
+          add.onclick = (e) => { e.preventDefault(); openDialog(null); };
+          el.append(add);
+        }
+      }
+
+      // Перетаскивание плиток в режиме правки.
+      let dragged = null;
+      function dragHandlers(a) {
+        a.addEventListener('dragstart', (e) => {
+          if (!document.body.classList.contains('editing')) { e.preventDefault(); return; }
+          dragged = a;
+          a.classList.add('dragging');
+          e.dataTransfer.effectAllowed = 'move';
+        });
+        a.addEventListener('dragend', () => { a.classList.remove('dragging'); dragged = null; });
+        a.addEventListener('dragover', (e) => { if (dragged && dragged !== a) { e.preventDefault(); a.classList.add('over'); } });
+        a.addEventListener('dragleave', () => a.classList.remove('over'));
+        a.addEventListener('drop', (e) => {
+          e.preventDefault();
+          a.classList.remove('over');
+          if (!dragged || dragged === a) return;
+          const items = [...$('tiles').querySelectorAll('.tile:not(.add)')];
+          const from = items.indexOf(dragged), to = items.indexOf(a);
+          if (from < to) a.after(dragged); else a.before(dragged);
+          const urls = [...$('tiles').querySelectorAll('.tile:not(.add)')].map((t) => t.dataset.url);
+          send({ type: 'tiles_reorder', urls });
+        });
+      }
+
+      function setEditing(on) { document.body.classList.toggle('editing', on); }
+      $('tiles-edit').onclick = () => setEditing(true);
+      $('tiles-done').onclick = () => setEditing(false);
+      $('tiles-reset').onclick = () => send({ type: 'tiles_reset' });
+
+      // ---------- окно плитки ----------
+
+      let editingTile = null;
+      function openDialog(t) {
+        editingTile = t;
+        $('dialog-title').textContent = t ? 'Изменить плитку' : 'Новая плитка';
+        $('tile-title').value = t ? t.title : '';
+        $('tile-url').value = t ? t.url : '';
+        $('tile-err').textContent = '';
+        $('dialog-scrim').hidden = false;
+        (t ? $('tile-title') : $('tile-url')).focus();
+      }
+      function closeDialog() { $('dialog-scrim').hidden = true; editingTile = null; }
+      $('dialog-cancel').onclick = closeDialog;
+      $('dialog-scrim').addEventListener('mousedown', (e) => { if (e.target === $('dialog-scrim')) closeDialog(); });
+      $('dialog').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const title = $('tile-title').value.trim();
+        const url = $('tile-url').value.trim();
+        if (!url) { $('tile-err').textContent = 'Укажите адрес сайта'; return; }
+        if (editingTile) send({ type: 'tile_edit', old_url: editingTile.url, title, url });
+        else send({ type: 'tile_add', title, url });
+        pending = true;
+      });
+      let pending = false;
+      addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        if (!$('dialog-scrim').hidden) closeDialog();
+        else setEditing(false);
+      });
+
+      window.druidNewtab = {
+        onState(s) {
+          render(s);
+          if (pending) { pending = false; closeDialog(); }
+        },
+        onError(message) {
+          pending = false;
+          $('tile-err').textContent = message;
+        },
+      };
+      send({ type: 'newtab_ready' });
+    })();
+  </script>
+</body>
+</html>
