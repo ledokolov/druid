@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Druid — лёгкий браузер на Rust</title>
+<meta name="description" content="Druid — быстрый и лёгкий браузер: вкладки засыпают и не едят память, встроенный VPN, ИИ-панель, темы и плагины. macOS, Windows и Linux.">
+<link rel="icon" href="icon.png">
+<meta property="og:title" content="Druid — лёгкий браузер на Rust">
+<meta property="og:image" content="screenshots/hero.jpg">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #07080c; --text: #ecedf2; --muted: #8b8e9c; --line: rgba(255,255,255,.08);
+    --card: rgba(255,255,255,.035); --accent: #7c8cff; --ok: #22b07d;
+    --ease: cubic-bezier(.2,.7,.2,1);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html { background: var(--bg); scroll-behavior: smooth; }
+  body { color: var(--text); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  a { color: inherit; text-decoration: none; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 28px; }
+
+  /* фон */
+  .glow { position: absolute; inset: 0 0 auto 0; height: 1100px; pointer-events: none; z-index: -1;
+    background:
+      radial-gradient(900px 520px at 20% 0%, rgba(124,140,255,.28), transparent 65%),
+      radial-gradient(700px 480px at 85% 10%, rgba(217,140,255,.16), transparent 65%),
+      radial-gradient(800px 500px at 60% 70%, rgba(34,176,125,.10), transparent 65%); }
+
+  nav { display: flex; align-items: center; gap: 28px; height: 72px; }
+  nav .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -.01em; }
+  nav .brand img { width: 30px; height: 30px; border-radius: 8px; }
+  nav .links { display: flex; gap: 24px; margin-left: auto; color: var(--muted); font-size: 14.5px; }
+  nav .links a:hover { color: var(--text); }
+
+  /* первый экран */
+  .hero { text-align: center; padding: 72px 0 40px; }
+  .hero .appicon { width: 104px; height: 104px; border-radius: 24px; box-shadow: 0 0 0 1px var(--line), 0 24px 60px -10px rgba(124,140,255,.45); }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; margin: 30px 0 18px; padding: 6px 14px; border-radius: 999px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; color: var(--muted); }
+  .eyebrow i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  h1 { font-size: clamp(42px, 7vw, 76px); line-height: 1.02; letter-spacing: -.045em; font-weight: 750; }
+  h1 span { background: linear-gradient(100deg, #fff 10%, #b9c1ff 45%, #e2b8ff 80%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { max-width: 640px; margin: 22px auto 0; font-size: 19px; line-height: 1.55; color: #b4b7c4; }
+
+  .cta { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 38px; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; height: 54px; padding: 0 28px; border-radius: 14px; font-weight: 650; font-size: 16.5px; transition: transform .15s var(--ease), box-shadow .2s var(--ease), background .2s; }
+  .btn svg { width: 20px; height: 20px; }
+  .btn.primary { background: #fff; color: #0b0c10; box-shadow: 0 10px 40px -8px rgba(124,140,255,.65), inset 0 -2px 0 rgba(0,0,0,.08); }
+  .btn.primary:hover { transform: translateY(-1px); box-shadow: 0 16px 50px -8px rgba(124,140,255,.8), inset 0 -2px 0 rgba(0,0,0,.08); }
+  .sub { font-size: 13.5px; color: var(--muted); }
+  .sub a { text-decoration: underline; text-decoration-color: rgba(255,255,255,.25); text-underline-offset: 3px; }
+
+  .shot { margin: 64px auto 0; max-width: 1120px; position: relative; }
+  .shot::before { content: ""; position: absolute; inset: 8% 6% -4%; background: radial-gradient(closest-side, rgba(124,140,255,.35), transparent); filter: blur(40px); z-index: -1; }
+  .shot img { width: 100%; display: block; border-radius: 18px; box-shadow: 0 0 0 1px var(--line), 0 40px 120px -30px rgba(0,0,0,.9); }
+
+  /* разделы */
+  section { padding: 110px 0 0; }
+  .kicker { font-size: 13px; font-weight: 650; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); }
+  h2 { font-size: clamp(32px, 4.4vw, 48px); line-height: 1.08; letter-spacing: -.035em; font-weight: 720; margin: 12px 0 16px; }
+  .intro { max-width: 620px; color: #aeb1bf; font-size: 17.5px; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 44px; }
+  .card { padding: 26px; border-radius: 18px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); transition: background .2s, transform .2s var(--ease); }
+  .card:hover { background: rgba(255,255,255,.055); transform: translateY(-2px); }
+  .card .ic { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; margin-bottom: 18px; background: rgba(124,140,255,.14); color: #a9b3ff; }
+  .card .ic svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .card h3 { font-size: 17px; letter-spacing: -.01em; margin-bottom: 6px; }
+  .card p { color: var(--muted); font-size: 14.5px; line-height: 1.55; }
+
+  .split { display: grid; grid-template-columns: 1fr 1.25fr; gap: 56px; align-items: center; }
+  .split.rev { grid-template-columns: 1.25fr 1fr; }
+  .split img { width: 100%; border-radius: 16px; box-shadow: 0 0 0 1px var(--line), 0 30px 80px -30px rgba(0,0,0,.9); }
+  .checks { list-style: none; padding: 0; margin-top: 22px; display: grid; gap: 12px; }
+  .checks li { display: flex; gap: 12px; color: #c3c6d2; font-size: 15.5px; }
+  .checks li::before { content: ""; flex: none; width: 20px; height: 20px; margin-top: 2px; border-radius: 50%; background: rgba(34,176,125,.16) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2322b07d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 8.2 2.3 2.3 4.7-5'/%3E%3C/svg%3E") center / 14px no-repeat; }
+
+  .themes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-top: 44px; }
+  .themes img { width: 100%; border-radius: 14px; box-shadow: 0 0 0 1px var(--line); }
+
+  /* загрузка */
+  .dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 44px; }
+  .os { padding: 28px; border-radius: 20px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); display: flex; flex-direction: column; gap: 6px; }
+  .os.mine { box-shadow: inset 0 0 0 1.5px rgba(124,140,255,.7), 0 20px 60px -30px rgba(124,140,255,.6); background: rgba(124,140,255,.07); }
+  .os .logo { width: 34px; height: 34px; margin-bottom: 12px; color: #fff; }
+  .os h3 { font-size: 20px; letter-spacing: -.02em; }
+  .os .req { color: var(--muted); font-size: 13.5px; margin-bottom: 14px; }
+  .os .files { display: grid; gap: 8px; margin-top: auto; }
+  .file { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 46px; padding: 0 16px; border-radius: 12px; background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600; font-size: 14.5px; transition: background .15s; }
+  .file:hover { background: rgba(255,255,255,.09); }
+  .file small { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .file.main { background: #fff; color: #0b0c10; box-shadow: none; }
+  .file.main small { color: #5c5f6b; }
+  .note { margin-top: 22px; color: var(--muted); font-size: 14px; }
+  code { font: 13px ui-monospace, "SF Mono", Menlo, monospace; padding: 2px 6px; border-radius: 6px; background: rgba(255,255,255,.07); }
+
+  footer { margin: 120px 0 0; padding: 36px 0 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; display: flex; gap: 24px; flex-wrap: wrap; }
+  footer .sp { flex: 1; }
+  footer a:hover { color: var(--text); }
+
+  .reveal { opacity: 0; transform: translateY(18px); transition: opacity .7s var(--ease), transform .7s var(--ease); }
+  .reveal.in { opacity: 1; transform: none; }
+
+  @media (max-width: 900px) {
+    .grid, .dl { grid-template-columns: 1fr; }
+    .split, .split.rev { grid-template-columns: 1fr; gap: 32px; }
+    .themes { grid-template-columns: 1fr; }
+    nav .links { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { .reveal { opacity: 1; transform: none; } html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="glow"></div>
+
+<div class="wrap">
+  <nav>
+    <a class="brand" href="#"><img src="icon.png" alt="">Druid</a>
+    <div class="links">
+      <a href="#features">Возможности</a>
+      <a href="#vpn">VPN</a>
+      <a href="#ai">ИИ</a>
+      <a href="#download">Скачать</a>
+      <a id="gh" href="#">GitHub</a>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <img class="appicon" src="icon.png" alt="Значок Druid">
+    <div><span class="eyebrow"><i></i><span id="ver">Бесплатно · macOS, Windows и Linux</span></span></div>
+    <h1><span>Браузер, который<br>не мешает работать</span></h1>
+    <p class="lead">Druid весит несколько мегабайт, усыпляет фоновые вкладки и не ест память. Встроенный VPN, ИИ-панель, темы и плагины — без расширений и подписок.</p>
+    <div class="cta">
+      <a class="btn primary" id="cta" href="#download">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
+        <span id="cta-text">Скачать Druid</span>
+      </a>
+      <div class="sub" id="cta-sub">Другие системы — <a href="#download">ниже</a></div>
+    </div>
+    <div class="shot"><img src="screenshots/hero.jpg" alt="Окно Druid: новая вкладка с часами, погодой и плитками сайтов"></div>
+  </header>
+
+  <section id="features">
+    <div class="kicker">Возможности</div>
+    <h2>Всё нужное — уже внутри</h2>
+    <p class="intro">Страницы рисует движок вашей системы, поэтому Druid запускается мгновенно и не тащит с собой второй Chrome.</p>
+    <div class="grid">
+      <div class="card reveal"><div class="ic"><svg viewBox="0 0 16 16"><path d="M13.2 9.6A5.4 5.4 0 1 1 6.4 2.8a4.2 4.2 0 0 0 6.8 6.8z"/></svg></div><h3>Вкладки засыпают</h3><p>Фоновая вкладка через несколько минут без дела освобождает память, а при клике просыпается. Музыка и видео не засыпают.</p></div>
+      <div class="card reveal"><div class="ic"><svg viewBox="0 0 16 16"><path d="M8 2 13 3.9v3.6c0 3-2.1 5.4-5 6.5-2.9-1.1-5-3.5-5-6.5V3.9z"/><path d="m5.6 8 1.7 1.7 3.1-3.4"/></svg></div><h3>Встроенный VPN</h3><p>Свой сервер SOCKS5 или HTTP включается одной кнопкой. Если сервер упал — сайты не откроются в обход.</p></div>
+      <div class="card reveal"><div class="ic"><svg viewBox="0 0 16 16"><path d="M8 2.5 9.3 6.7 13.5 8 9.3 9.3 8 13.5 6.7 9.3 2.5 8 6.7 6.7z"/></svg></div><h3>ИИ-панель</h3><p>Спросите ИИ прямо из адресной строки или в панели сбоку. Работает с вашим ключом API или сайтом чата.</p></div>
+      <div class="card reveal"><div class="ic"><svg viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1.2"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1.2"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1.2"/><rect x="9" y="9" width="4.5" height="4.5" rx="1.2"/></svg></div><h3>Плитки и погода</h3><p>Новая вкладка подбирает любимые сайты, показывает часы и погоду в вашем городе. Фон — любой, хоть своё фото.</p></div>
+      <div class="card reveal"><div class="ic"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11A5.5 5.5 0 0 0 8 2.5z" fill="currentColor"/></svg></div><h3>Темы и раскладки</h3><p>Шесть тем, свой акцентный цвет и три раскладки панели: две строки, одна строка или компактная.</p></div>
+      <div class="card reveal"><div class="ic"><svg viewBox="0 0 16 16"><path d="M5.25 2.5h4v2.5a1.5 1.5 0 1 1 0 3V13.5h-4V11a1.5 1.5 0 1 0 0-3V5.5z"/></svg></div><h3>Свои плагины</h3><p>Положите в папку скрипт и <code>plugin.json</code> — и он заработает на нужных сайтах. Без магазина и ревью.</p></div>
+      <div class="card reveal"><div class="ic"><svg viewBox="0 0 16 16"><path d="M4.5 2.5h7v11L8 11l-3.5 2.5z"/></svg></div><h3>Переезд за минуту</h3><p>Закладки и история из Chrome, Edge, Brave, Яндекс Браузера, Vivaldi и Arc — с папками и без дублей.</p></div>
+      <div class="card reveal"><div class="ic"><svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg></div><h3>Обновление одной кнопкой</h3><p>Каждое обновление подписано. Druid ставит его сам и открывает те же вкладки, что были.</p></div>
+      <div class="card reveal"><div class="ic"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></div><h3>Приватность по умолчанию</h3><p>Никакой телеметрии. Global Privacy Control, история и ключи — только на вашем компьютере.</p></div>
+    </div>
+  </section>
+
+  <section id="vpn">
+    <div class="split">
+      <div class="reveal">
+        <div class="kicker">VPN</div>
+        <h2>Включается одной кнопкой, не протекает</h2>
+        <p class="intro">Вставьте ссылку от своего VPN-провайдера — и весь браузер пойдёт через неё. Без отдельных программ и прав администратора.</p>
+        <ul class="checks">
+          <li>Страницы, ИИ, подсказки, погода и обновления — всё через выбранный сервер</li>
+          <li>Сервер недоступен — соединение обрывается, настоящий IP не утечёт</li>
+          <li>DNS-запросы тоже идут через VPN</li>
+          <li>Домашняя сеть и localhost открываются напрямую</li>
+          <li>Несколько серверов, переключение за секунду</li>
+        </ul>
+      </div>
+      <img class="reveal" src="screenshots/vpn.jpg" alt="Окно VPN: включено, Амстердам, Нидерланды" loading="lazy">
+    </div>
+  </section>
+
+  <section id="ai">
+    <div class="split rev">
+      <img class="reveal" src="screenshots/ai.jpg" alt="ИИ-панель рядом со страницей рецепта" loading="lazy">
+      <div class="reveal">
+        <div class="kicker">ИИ</div>
+        <h2>Ответ рядом со страницей</h2>
+        <p class="intro">Наберите вопрос в адресной строке и нажмите <code>⌘↵</code>: поиск откроется во вкладке, а ответ ИИ — в панели сбоку.</p>
+        <ul class="checks">
+          <li>DeepSeek, Qwen, OpenRouter, локальная Ollama и любой OpenAI-совместимый API</li>
+          <li>Режим «Сайт» — chat.deepseek.com или chat.qwen.ai прямо в панели, со своим аккаунтом</li>
+          <li>Ключ хранится только на вашем компьютере</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="kicker">Оформление</div>
+    <h2>Ваш браузер — ваш вкус</h2>
+    <p class="intro">Светлые и тёмные темы, три раскладки панели и настройки, в которых всё находится поиском.</p>
+    <div class="themes">
+      <img class="reveal" src="screenshots/light.jpg" alt="Светлая тема «Снег», раскладка в одну строку" loading="lazy">
+      <img class="reveal" src="screenshots/compact.jpg" alt="Тема «Слива», компактная раскладка" loading="lazy">
+      <img class="reveal" src="screenshots/omnibox.jpg" alt="Подсказки адресной строки" loading="lazy">
+      <img class="reveal" src="screenshots/settings.jpg" alt="Настройки VPN" loading="lazy">
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="kicker">Скачать</div>
+    <h2>Druid <span id="dl-ver"></span></h2>
+    <p class="intro">Бесплатно и без регистрации. Обновления приходят сами.</p>
+    <div class="dl">
+      <div class="os" data-os="mac">
+        <svg class="logo" viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9s-1.8-.8-3-.8C7 7.4 5.6 8.3 4.8 9.7c-1.6 2.8-.4 6.9 1.2 9.1.8 1.1 1.7 2.3 2.9 2.3 1.1 0 1.6-.7 3-.7s1.8.7 3 .7 2-1.1 2.8-2.2c.9-1.3 1.2-2.5 1.2-2.6 0 0-2.5-1-2.5-3.7zM14.1 5.8c.6-.8 1.1-1.8.9-2.8-.9 0-2 .6-2.6 1.4-.6.7-1.1 1.7-.9 2.7 1 .1 2-.5 2.6-1.3z"/></svg>
+        <h3>macOS</h3><div class="req">macOS 14 и новее · Apple Silicon и Intel</div>
+        <div class="files" data-files="mac"></div>
+      </div>
+      <div class="os" data-os="win">
+        <svg class="logo" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.4 4.5v7H3zM11.4 4.3 21 3v8.5h-9.6zM3 12.5h7.4v7L3 18.5zM11.4 12.5H21V21l-9.6-1.3z"/></svg>
+        <h3>Windows</h3><div class="req">Windows 10 и 11 · 64 бит</div>
+        <div class="files" data-files="win"></div>
+      </div>
+      <div class="os" data-os="linux">
+        <svg class="logo" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5c-2.2 0-3.4 1.9-3.4 4.4 0 1.2.2 2-.4 3.1-.8 1.4-2.7 3.5-2.7 6.2 0 .6.1 1.2.3 1.7-.6.3-1.4.5-1.4 1.3 0 1 1.6 1 2.6 1.3.9.3 1.6.9 2.6.9.8 0 1.3-.4 1.6-.9.3 0 .6.1.9.1s.6 0 .9-.1c.3.5.8.9 1.6.9 1 0 1.7-.6 2.6-.9 1-.3 2.6-.3 2.6-1.3 0-.8-.8-1-1.4-1.3.2-.5.3-1.1.3-1.7 0-2.7-1.9-4.8-2.7-6.2-.6-1.1-.4-1.9-.4-3.1 0-2.5-1.2-4.4-3.4-4.4zm-1.3 3.8c.4 0 .7.5.7 1.1s-.3 1-.7 1-.7-.4-.7-1 .3-1.1.7-1.1zm2.6 0c.4 0 .7.5.7 1.1s-.3 1-.7 1-.7-.4-.7-1 .3-1.1.7-1.1zM12 8.9c.8 0 1.9.5 1.9.9s-1.1 1.1-1.9 1.1-1.9-.7-1.9-1.1.9-.9 1.9-.9z"/></svg>
+        <h3>Linux</h3><div class="req">Ubuntu 22.04+, Debian 12+ и другие · x86-64</div>
+        <div class="files" data-files="linux"></div>
+      </div>
+    </div>
+    <p class="note" id="note">macOS: при первом запуске откройте Druid правой кнопкой → «Открыть». Linux: для архива нужен WebKitGTK (<code>libwebkit2gtk-4.1-0</code>), затем <code>./install.sh</code>.</p>
+  </section>
+
+  <footer>
+    <span>© Druid</span>
+    <span class="sp"></span>
+    <a id="f-gh" href="#">Исходный код</a>
+    <a id="f-rel" href="#">Все версии</a>
+    <a id="f-sums" href="#">Контрольные суммы</a>
+  </footer>
+</div>
+
+<script>
+(() => {
+  // Плавное появление блоков при прокрутке.
+  let pending = [...document.querySelectorAll('.reveal')];
+  function reveal() {
+    pending = pending.filter((el) => {
+      if (el.getBoundingClientRect().top < innerHeight * 0.94) { el.classList.add('in'); return false; }
+      return true;
+    });
+    if (!pending.length) removeEventListener('scroll', reveal);
+  }
+  addEventListener('scroll', reveal, { passive: true });
+  addEventListener('resize', reveal);
+  reveal();
+
+  // Репозиторий подставляет сборка (release.yml); на github.io его можно узнать и по адресу.
+  let repo = '__REPO__';
+  if (repo.startsWith('__')) {
+    const m = location.hostname.match(/^([^.]+)\.github\.io$/);
+    repo = m ? `${m[1]}/${location.pathname.split('/')[1] || m[1] + '.github.io'}` : '';
+  }
+  const gh = repo ? `https://github.com/${repo}` : 'https://github.com';
+  const releases = `${gh}/releases`;
+  for (const [id, href] of [['gh', gh], ['f-gh', gh], ['f-rel', releases], ['f-sums', `${releases}/latest/download/SHA256SUMS.txt`]]) document.getElementById(id).href = href;
+
+  const ua = navigator.userAgent;
+  const mine = /Mac/.test(ua) && !/iPhone|iPad/.test(ua) ? 'mac' : /Win/.test(ua) ? 'win' : /Linux|X11/.test(ua) && !/Android/.test(ua) ? 'linux' : null;
+  const names = { mac: 'macOS', win: 'Windows', linux: 'Linux' };
+  if (mine) document.querySelector(`.os[data-os="${mine}"]`).classList.add('mine');
+
+  const KINDS = [
+    { os: 'mac', test: /\.dmg$/, label: 'Скачать .dmg', main: true },
+    { os: 'win', test: /setup\.exe$/, label: 'Установщик', main: true },
+    { os: 'win', test: /portable\.zip$/, label: 'Портативная версия' },
+    { os: 'linux', test: /\.deb$/, label: 'Пакет .deb', main: true },
+    { os: 'linux', test: /linux.*\.tar\.gz$/, label: 'Архив .tar.gz' },
+  ];
+  const size = (b) => (b / 1024 / 1024).toFixed(1).replace('.', ',') + ' МБ';
+
+  function fallback() {
+    for (const box of document.querySelectorAll('[data-files]')) {
+      box.innerHTML = '';
+      const a = document.createElement('a');
+      a.className = 'file main'; a.href = releases; a.innerHTML = 'Открыть релизы <small>GitHub</small>';
+      box.append(a);
+    }
+    document.getElementById('cta').href = releases;
+  }
+
+  if (!repo) return fallback();
+  fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } })
+    .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+    .then((rel) => {
+      const v = rel.tag_name.replace(/^v/, '');
+      document.getElementById('ver').textContent = `Версия ${v} · macOS, Windows и Linux`;
+      document.getElementById('dl-ver').textContent = v;
+      for (const box of document.querySelectorAll('[data-files]')) box.innerHTML = '';
+      let primary = null;
+      for (const k of KINDS) {
+        const asset = rel.assets.find((a) => k.test.test(a.name));
+        if (!asset) continue;
+        const a = document.createElement('a');
+        a.className = 'file' + (k.main ? ' main' : '');
+        a.href = asset.browser_download_url;
+        a.innerHTML = `<span>${k.label}</span><small>${size(asset.size)}</small>`;
+        document.querySelector(`[data-files="${k.os}"]`).append(a);
+        if (k.main && k.os === mine) primary = asset;
+      }
+      if (primary) {
+        document.getElementById('cta').href = primary.browser_download_url;
+        document.getElementById('cta-text').textContent = `Скачать для ${names[mine]}`;
+        document.getElementById('cta-sub').innerHTML = `Версия ${v} · ${size(primary.size)} · <a href="#download">другие системы</a>`;
+      }
+    })
+    .catch(fallback);
+
+})();
+</script>
+</body>
+</html>
