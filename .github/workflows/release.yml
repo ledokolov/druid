@@ -99,6 +99,10 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
+      - name: Библиотеки WebKitGTK (нужны, чтобы собрать инструмент подписи)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: actions/download-artifact@v4
         with:
           path: dist
