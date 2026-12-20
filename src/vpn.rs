@@ -8,6 +8,8 @@
 //! Защита от утечек: если сервер VPN недоступен, соединение не уходит в обход, а обрывается.
 //! Адреса компьютера и локальной сети (localhost, 192.168.*, 10.* …) всегда идут напрямую.
 //! Имена сайтов передаются серверу как есть, DNS-запросы тоже не уходят мимо VPN.
+//! WebRTC при включённом VPN выключается: его UDP-запросы идут мимо прокси и выдают настоящий IP.
+//! Через сервер ретранслятор пускает только программы этого же пользователя компьютера.
 
 use std::{
     collections::HashMap,
@@ -15,7 +17,7 @@ use std::{
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     sync::{
         Arc, Mutex, OnceLock, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -26,9 +28,11 @@ use serde::{Deserialize, Serialize};
 use crate::storage;
 
 const FILE: &str = "vpn.json";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Пока идёт рукопожатие — не ждём вечно.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Больше соединений одновременно не держим: на каждое уходит по два потока.
+const MAX_CONNECTIONS: usize = 512;
 
 // ---------------------------------------------------------------------------
 // Настройки
@@ -289,6 +293,12 @@ struct Relay {
 }
 
 static RELAY: OnceLock<Option<Relay>> = OnceLock::new();
+/// Сколько соединений открыто сейчас.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+/// Умеет ли система сказать, чей процесс подключился (проверено при запуске).
+static OWNER_CHECK: AtomicBool = AtomicBool::new(false);
+/// Идёт ли сейчас трафик через сервер VPN.
+static VPN_ON: AtomicBool = AtomicBool::new(false);
 
 fn relay() -> Option<&'static Relay> {
     RELAY.get().and_then(|r| r.as_ref())
@@ -305,15 +315,25 @@ pub fn start() {
             }
         };
         let addr = listener.local_addr().ok()?;
+        OWNER_CHECK.store(owner::self_test(&listener, addr), Ordering::Relaxed);
         thread::Builder::new()
             .name("druid-relay".into())
             .spawn(move || {
                 for client in listener.incoming().flatten() {
-                    let _ = thread::Builder::new().name("druid-relay-conn".into()).spawn(move || {
+                    // Лимит: лишние соединения закрываются сразу, браузер повторит их позже.
+                    if ACTIVE.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+                        continue;
+                    }
+                    ACTIVE.fetch_add(1, Ordering::Relaxed);
+                    let spawned = thread::Builder::new().name("druid-relay-conn".into()).spawn(move || {
                         if let Some(r) = relay() {
                             let _ = r.serve(client);
                         }
+                        ACTIVE.fetch_sub(1, Ordering::Relaxed);
                     });
+                    if spawned.is_err() {
+                        ACTIVE.fetch_sub(1, Ordering::Relaxed);
+                    }
                 }
             })
             .ok()?;
@@ -333,10 +353,79 @@ pub fn relay_addr() -> Option<SocketAddr> {
     relay().map(|r| r.addr)
 }
 
-/// Работает ли VPN в этой сборке и системе.
+/// Работает ли VPN в этой сборке и системе. Если нет — его нельзя включить:
+/// иначе кнопка показывала бы «Включён», а страницы шли бы напрямую.
 pub fn supported() -> bool {
-    // Страницам на macOS прокси задаётся только начиная с macOS 14 (это требование WebKit).
-    relay().is_some()
+    relay().is_some() && platform_supported()
+}
+
+/// macOS: прокси для страниц WebKit принимает только с macOS 14,
+/// и нужен переключатель WebRTC, чтобы не было утечки IP.
+#[cfg(target_os = "macos")]
+fn platform_supported() -> bool {
+    static OK: OnceLock<bool> = OnceLock::new();
+    *OK.get_or_init(|| {
+        let major = macos_version().split('.').next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(0);
+        let webrtc_switch = objc2::runtime::AnyClass::get(c"WKPreferences")
+            .is_some_and(|c| c.responds_to(objc2::sel!(_setPeerConnectionEnabled:)));
+        major >= 14 && webrtc_switch
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_version() -> String {
+    let mut buf = [0u8; 32];
+    let mut len = buf.len();
+    let ok = unsafe {
+        libc::sysctlbyname(c"kern.osproductversion".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0)
+    } == 0;
+    if !ok {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..len]).trim_end_matches('\0').to_string()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn platform_supported() -> bool {
+    true
+}
+
+/// Включён ли сейчас VPN (трафик идёт через сервер).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn is_on() -> bool {
+    VPN_ON.load(Ordering::Relaxed)
+}
+
+/// Разрешить странице WebRTC только при выключенном VPN.
+/// Действует на документы, загруженные после вызова, — поэтому страницы затем перезагружаются.
+///
+/// macOS: WebRTC выключается настройкой WebKit целиком, во всех фреймах.
+/// Windows: WebView2 запускается с запретом UDP мимо прокси (см. `with_relay`).
+/// Linux: WebKitGTK по умолчанию собирает страницы без WebRTC.
+pub fn guard_webrtc(view: &wry::WebView) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{msg_send, runtime::AnyObject, sel};
+        use wry::WebViewExtMacOS;
+        let enabled = !is_on();
+        let webview = view.webview();
+        unsafe {
+            let config: *mut AnyObject = msg_send![&*webview, configuration];
+            if config.is_null() {
+                return;
+            }
+            let prefs: *mut AnyObject = msg_send![config, preferences];
+            if prefs.is_null() {
+                return;
+            }
+            let can: bool = msg_send![prefs, respondsToSelector: sel!(_setPeerConnectionEnabled:)];
+            if can {
+                let _: () = msg_send![prefs, _setPeerConnectionEnabled: enabled];
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = view;
 }
 
 /// Прокси для новых страниц: всегда наш ретранслятор.
@@ -348,15 +437,28 @@ pub fn proxy_config() -> Option<wry::ProxyConfig> {
 /// Подключить страницу к ретранслятору. Все веб-окна получают одинаковый прокси:
 /// на Windows иначе WebView2 откажется создавать окна с разными настройками.
 pub fn with_relay(builder: wry::WebViewBuilder<'_>) -> wry::WebViewBuilder<'_> {
-    match proxy_config() {
-        Some(p) => builder.with_proxy_config(p),
-        None => builder,
+    let Some(p) = proxy_config() else { return builder };
+    #[cfg(windows)]
+    {
+        // Свои аргументы заменяют те, что wry собирает сам, поэтому повторяем его набор
+        // и добавляем запрет WebRTC по UDP мимо прокси: так сайты не узнают настоящий IP.
+        use wry::WebViewBuilderExtWindows;
+        let addr = relay_addr().expect("ретранслятор запущен");
+        let _ = p;
+        builder.with_additional_browser_args(format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --proxy-server=socks5://{addr} \
+             --force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+        ))
     }
+    #[cfg(not(windows))]
+    builder.with_proxy_config(p)
 }
 
 /// Сменить маршрут. Открытые соединения рвутся, чтобы ни одно не осталось на старом пути.
 pub fn set_route(server: Option<Server>) {
     let Some(r) = relay() else { return };
+    VPN_ON.store(server.is_some(), Ordering::Relaxed);
     let generation = {
         let mut route = r.route.write().unwrap_or_else(|e| e.into_inner());
         if route.1.as_deref() == server.as_ref() {
@@ -408,6 +510,15 @@ impl Relay {
 
         let (generation, server) = self.route.read().unwrap_or_else(|e| e.into_inner()).clone();
         let via = server.filter(|_| !is_local(&host));
+        // Через сервер — только программы этого пользователя: иначе любой на компьютере
+        // мог бы ходить в интернет через ваш VPN с вашим логином.
+        if via.is_some() && OWNER_CHECK.load(Ordering::Relaxed) {
+            let ours = client.peer_addr().ok().and_then(|p| owner::same_user(p.port(), self.addr.port()));
+            if ours != Some(true) {
+                reply(&mut client, 2)?;
+                return Ok(());
+            }
+        }
         let upstream = match &via {
             None => connect_direct(&host, port),
             Some(s) => connect_via(s, &host, port),
@@ -663,6 +774,9 @@ fn copy(mut from: TcpStream, mut to: TcpStream, counter: Option<&'static AtomicU
 /// Проверить сервер и узнать внешний IP. Сначала прямое рукопожатие с сервером —
 /// чтобы назвать понятную причину, если что-то не так; потом запрос через VPN.
 pub fn check(server: &Server) -> Status {
+    if !supported() {
+        return Status::Error { message: "VPN не работает в этой системе".into() };
+    }
     if let Err(e) = connect_via(server, "ipwho.is", 443) {
         return Status::Error { message: describe_error(&e) };
     }
@@ -687,6 +801,134 @@ fn describe_error(e: &io::Error) -> String {
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "сервер VPN не отвечает".into(),
         io::ErrorKind::NotFound => "адрес сервера VPN не найден".into(),
         _ => e.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Чьё соединение: только программы этого пользователя компьютера
+// ---------------------------------------------------------------------------
+
+mod owner {
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+
+    /// Проверить на себе: найдём ли своё же соединение и признаем ли его своим.
+    /// Если система ответила не так, как ждём, проверку не включаем, чтобы не сломать VPN.
+    pub fn self_test(listener: &TcpListener, addr: SocketAddr) -> bool {
+        let Ok(client) = TcpStream::connect(addr) else { return false };
+        let ok = client.local_addr().is_ok_and(|local| same_user(local.port(), addr.port()) == Some(true));
+        let _ = listener.accept();
+        ok
+    }
+
+    /// Принадлежит ли соединение `127.0.0.1:peer_port → 127.0.0.1:relay_port` этому пользователю.
+    /// `None` — система не ответила.
+    #[cfg(target_os = "linux")]
+    pub fn same_user(peer_port: u16, relay_port: u16) -> Option<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let me = std::fs::metadata("/proc/self").ok()?.uid();
+        let port = |s: &str| s.rsplit(':').next().and_then(|p| u16::from_str_radix(p, 16).ok());
+        for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            let Ok(text) = std::fs::read_to_string(file) else { continue };
+            for line in text.lines().skip(1) {
+                let f: Vec<&str> = line.split_whitespace().collect();
+                if f.len() > 7 && port(f[1]) == Some(peer_port) && port(f[2]) == Some(relay_port) {
+                    return Some(f[7].parse::<u32>().ok()? == me);
+                }
+            }
+        }
+        None
+    }
+
+    /// macOS: таблица TCP-соединений из ядра (то же, что читает netstat).
+    #[cfg(target_os = "macos")]
+    pub fn same_user(peer_port: u16, relay_port: u16) -> Option<bool> {
+        const XSO_SOCKET: u32 = 0x001;
+        const XSO_INPCB: u32 = 0x010;
+        const XINPGEN_LEN: usize = 24;
+        // Смещения в struct xinpcb_n и struct xsocket_n (<netinet/in_pcb.h>, <sys/socketvar.h>).
+        const INP_FPORT: usize = 16;
+        const INP_LPORT: usize = 18;
+        const SO_UID: usize = 64;
+
+        let name = c"net.inet.tcp.pcblist_n";
+        let mut len: libc::size_t = 0;
+        if unsafe { libc::sysctlbyname(name.as_ptr(), std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) } != 0 {
+            return None;
+        }
+        len += len / 4 + 4096;
+        let mut buf = vec![0u8; len];
+        if unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } != 0 {
+            return None;
+        }
+        buf.truncate(len);
+        let u32_at = |o: usize| buf.get(o..o + 4).map(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]));
+        let port_at = |o: usize| buf.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+        let round = |n: usize| (n + 7) & !7;
+
+        let me = unsafe { libc::getuid() };
+        let mut pos = round(u32_at(0)? as usize);
+        let mut ports = None;
+        while pos + 8 <= buf.len() {
+            let record = u32_at(pos)? as usize;
+            if record <= XINPGEN_LEN {
+                break;
+            }
+            match u32_at(pos + 4)? {
+                XSO_INPCB => ports = Some((port_at(pos + INP_FPORT)?, port_at(pos + INP_LPORT)?)),
+                XSO_SOCKET if ports == Some((relay_port, peer_port)) => return Some(u32_at(pos + SO_UID)? == me),
+                _ => {}
+            }
+            pos += round(record);
+        }
+        None
+    }
+
+    /// Windows: владелец соединения из таблицы TCP; свой — если процесс в нашем сеансе входа.
+    #[cfg(windows)]
+    pub fn same_user(peer_port: u16, relay_port: u16) -> Option<bool> {
+        use std::ffi::c_void;
+        #[link(name = "iphlpapi")]
+        unsafe extern "system" {
+            fn GetExtendedTcpTable(table: *mut c_void, size: *mut u32, order: i32, af: u32, class: i32, reserved: u32) -> u32;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
+            fn GetCurrentProcessId() -> u32;
+        }
+        const AF_INET: u32 = 2;
+        const TCP_TABLE_OWNER_PID_CONNECTIONS: i32 = 4;
+        const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+        // MIB_TCPROW_OWNER_PID: state, local addr, local port, remote addr, remote port, pid.
+        const ROW: usize = 6;
+
+        let mut size = 0u32;
+        unsafe { GetExtendedTcpTable(std::ptr::null_mut(), &mut size, 0, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) };
+        for _ in 0..4 {
+            let mut buf = vec![0u32; (size as usize).div_ceil(4) + 256];
+            let mut got = (buf.len() * 4) as u32;
+            let r = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut got, 0, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) };
+            if r == ERROR_INSUFFICIENT_BUFFER {
+                size = got;
+                continue;
+            }
+            if r != 0 {
+                return None;
+            }
+            let count = buf[0] as usize;
+            let rows = buf.get(1..1 + count * ROW)?;
+            let port = |v: u32| u16::from_be(v as u16);
+            let pid = rows.chunks_exact(ROW).find(|r| port(r[2]) == peer_port && port(r[4]) == relay_port)?[5];
+            let (mut theirs, mut ours) = (0u32, 0u32);
+            let ok = unsafe { ProcessIdToSessionId(pid, &mut theirs) != 0 && ProcessIdToSessionId(GetCurrentProcessId(), &mut ours) != 0 };
+            return Some(ok && theirs == ours);
+        }
+        None
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    pub fn same_user(_peer_port: u16, _relay_port: u16) -> Option<bool> {
+        None
     }
 }
 
@@ -730,6 +972,17 @@ mod tests {
 
     /// Ретранслятор → сервер SOCKS5 с паролем → «сайт». Всё на 127.0.0.1, но адрес сайта
     /// подаём как не локальный, чтобы проверить путь через сервер и блокировку при ошибке.
+    #[test]
+    fn recognises_own_connections() {
+        // Должно работать на всех трёх системах, иначе проверка владельца молча выключится.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+            assert!(owner::self_test(&listener, addr));
+        }
+        assert_eq!(owner::same_user(1, addr.port()), None);
+    }
+
     #[test]
     fn relays_through_socks_with_auth() {
         // «Сайт»: отвечает эхом.

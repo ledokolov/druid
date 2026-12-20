@@ -139,6 +139,14 @@ impl AiPanel {
     }
 
     /// Интерфейс загрузился: отдать настройки и отложенный вопрос.
+    /// VPN включили или выключили: сайт ИИ перезагружается по новому пути.
+    pub fn vpn_changed(&self) {
+        if let Some(site) = &self.site {
+            crate::vpn::guard_webrtc(site);
+            let _ = site.reload();
+        }
+    }
+
     pub fn ui_ready(&mut self) {
         self.ui_ready = true;
         self.push_settings();
@@ -220,9 +228,13 @@ impl AiPanel {
     // ---------- настройки ----------
 
     pub fn save_settings(&mut self, update: AiSettingsUpdate) {
-        self.settings.apply(update);
-        self.settings.save();
-        self.push_settings();
+        match self.settings.apply(update) {
+            Ok(()) => {
+                self.settings.save();
+                self.push_settings();
+            }
+            Err(message) => self.call_ui(&format!("druidAi.onSettingsError({})", js_string(&message))),
+        }
     }
 
     pub fn set_settings_open(&mut self, open: bool) {
@@ -280,4 +292,5 @@ fn build_site(window: &Window, proxy: &EventLoopProxy<UserEvent>, url: &str) -> 
         })
         .with_devtools(cfg!(debug_assertions))
         .build_as_child(window)
+        .inspect(crate::vpn::guard_webrtc)
 }

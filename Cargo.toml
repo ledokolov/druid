@@ -18,6 +18,9 @@ wry = { version = "0.58.2", features = ["mac-proxy"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22.2", default-features = false }
+# Выключатель WebRTC в WebKit и таблица соединений ядра — для защиты VPN от утечек.
+objc2 = "0.6"
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"

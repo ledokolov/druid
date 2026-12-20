@@ -386,7 +386,7 @@
     const on = s.state !== 'off';
     $('vpn-shield').className = 'vpn-shield ' + s.state;
     $('vpn-on').checked = on;
-    $('vpn-on').disabled = !v.servers.length;
+    $('vpn-on').disabled = !v.servers.length || v.supported === false;
     const sub = $('vpn-sub');
     sub.className = 'sub ' + s.state;
     if (s.state === 'on') {
@@ -398,6 +398,11 @@
     } else if (s.state === 'error') {
       $('vpn-title').textContent = `Нет связи с «${v.server}»`;
       sub.textContent = s.message + '. Пока VPN включён, сайты не откроются в обход.';
+    } else if (v.supported === false) {
+      $('vpn-title').textContent = 'VPN недоступен';
+      sub.textContent = state.platform === 'macos'
+        ? 'Встроенному VPN нужна macOS 14 или новее.'
+        : 'Не удалось запустить ретранслятор VPN — перезапустите Druid.';
     } else {
       $('vpn-title').textContent = 'VPN выключен';
       sub.textContent = v.servers.length ? 'Сайты видят ваш настоящий IP-адрес.' : 'Сначала добавьте сервер ниже.';

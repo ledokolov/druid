@@ -273,7 +273,10 @@ impl App {
             }
             Command::VpnToggle { enabled } => {
                 let on = enabled.unwrap_or(!self.vpn.enabled);
-                if on && self.vpn.active_server().is_none() {
+                if on && !vpn::supported() {
+                    self.push_state();
+                    self.push_settings();
+                } else if on && self.vpn.active_server().is_none() {
                     // Серверов нет — ведём в настройки, где их добавляют.
                     self.open_settings(Some("vpn".into()));
                 } else {
@@ -501,7 +504,9 @@ impl App {
         if !cfg!(target_os = "macos") {
             builder = builder.with_initialization_script(KEYS_SCRIPT);
         }
-        builder.build_as_child(&self.window)
+        let view = builder.build_as_child(&self.window)?;
+        vpn::guard_webrtc(&view);
+        Ok(view)
     }
 
     // ---------- события страниц ----------
@@ -918,10 +923,10 @@ impl App {
         }
     }
 
-    /// Маршрут сменился: перенастроить ретранслятор, перезагрузить текущую страницу
+    /// Маршрут сменился: перенастроить ретранслятор, перезагрузить страницы
     /// и проверить, какой IP теперь видят сайты.
     fn vpn_route_changed(&mut self) {
-        let route = self.vpn.route();
+        let route = self.vpn.route().filter(|_| vpn::supported());
         vpn::set_route(route.clone());
         self.vpn_check += 1;
         match route {
@@ -935,10 +940,15 @@ impl App {
                 });
             }
         }
-        // Страница перезагружается уже по новому пути (старые соединения ретранслятор оборвал).
-        if self.tabs.active().is_some_and(|t| history::is_recordable(&t.url)) {
-            self.with_active_view(|v| v.reload());
+        // Ретранслятор оборвал старые соединения — перезагружаем все открытые сайты,
+        // уже с новым путём и с WebRTC, включённым или выключенным под VPN.
+        for tab in self.tabs.tabs() {
+            if let Some(view) = tab.webview.as_ref().filter(|_| history::is_recordable(&tab.url)) {
+                vpn::guard_webrtc(view);
+                let _ = view.reload();
+            }
         }
+        self.ai.vpn_changed();
         self.push_state();
         self.push_settings();
     }
