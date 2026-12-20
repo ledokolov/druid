@@ -29,6 +29,7 @@ mod vpn;
 mod update;
 mod weather;
 mod window;
+mod xray;
 
 fn main() -> wry::Result<()> {
     // `druid --update`: обновиться без окна (для проверки и для тех, кому так удобнее).
@@ -39,7 +40,10 @@ fn main() -> wry::Result<()> {
     // Ретранслятор VPN — до первого сетевого запроса и до создания окон.
     vpn::start();
     // VPN был включён при выходе — страницы сразу идут через него, а не напрямую.
-    vpn::set_route(vpn::Config::load().route());
+    // Для серверов через Xray соединения ждут, пока ядро запустится.
+    xray::cleanup_stale();
+    let route = vpn::Config::load().route().filter(|_| vpn::supported());
+    vpn::set_route(0, route.map(|s| if s.kind.needs_xray() { vpn::pending() } else { s }));
 
     #[cfg(target_os = "linux")]
     gtk::init().expect("не удалось инициализировать GTK");

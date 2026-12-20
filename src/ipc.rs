@@ -100,6 +100,8 @@ pub enum Command {
     VpnSelect { id: u64 },
     VpnAdd { server: crate::vpn::NewServer },
     VpnRemove { id: u64 },
+    VpnRefresh { id: u64 },
+    VpnRemoveSubscription { id: u64 },
     VpnCheck,
     /// Найти город для погоды.
     RegionSearch { query: String },

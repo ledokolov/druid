@@ -411,16 +411,20 @@
     $('vpn-traffic-row').hidden = !on;
     $('vpn-traffic').textContent = `↑ ${bytes(sent)}  ·  ↓ ${bytes(received)}`;
 
+    renderVpnSubs(v);
     const list = $('vpn-servers');
     list.textContent = '';
     if (!v.servers.length) {
-      list.append(el('div', 'empty', 'Серверов пока нет. Добавьте сервер своего VPN-провайдера — Druid подключится к нему без отдельных программ.'));
+      list.append(el('div', 'empty', 'Серверов пока нет. Вставьте ниже ссылку на подписку или сервер своего VPN-провайдера — Druid подключится без отдельных программ.'));
       return;
     }
+    const subName = Object.fromEntries((v.subscriptions || []).map((x) => [x.id, x.name]));
     for (const srv of v.servers) {
       const row = el('div', 'vpn-server' + (srv.id === v.active ? ' on' : ''));
       const text = el('div', 'text');
-      text.append(el('div', 'title', srv.name), el('div', 'meta', `${srv.host}:${srv.port}` + (srv.username ? ` · ${srv.username}` : '')));
+      const meta = el('div', 'meta', `${srv.host}:${srv.port}` + (srv.username ? ` · ${srv.username}` : '') + (srv.source && subName[srv.source] ? ` · ${subName[srv.source]}` : ''));
+      if (XRAY_KINDS.has(srv.kind) && !v.xray) meta.append(el('span', 'vpn-warn', ' · нет ядра Xray — переустановите Druid'));
+      text.append(el('div', 'title', srv.name), meta);
       const del = el('button', 'btn danger', 'Удалить');
       del.onclick = (e) => {
         e.stopPropagation();
@@ -428,8 +432,41 @@
         send({ type: 'vpn_remove', id: srv.id });
       };
       del.onblur = () => { del.classList.remove('armed'); del.textContent = 'Удалить'; };
-      row.append(el('span', 'radio'), text, el('span', 'tag', srv.kind === 'http' ? 'HTTP' : 'SOCKS5'), del);
+      row.append(el('span', 'radio'), text, el('span', 'tag', KIND_LABEL[srv.kind] || srv.kind), del);
       row.onclick = () => { if (srv.id !== v.active) send({ type: 'vpn_select', id: srv.id }); };
+      list.append(row);
+    }
+  }
+
+  const KIND_LABEL = { socks5: 'SOCKS5', http: 'HTTP', vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsocks: 'SS' };
+  const XRAY_KINDS = new Set(['vless', 'vmess', 'trojan', 'shadowsocks']);
+
+  function renderVpnSubs(v) {
+    const subs = v.subscriptions || [];
+    $('vpn-subs-block').hidden = !subs.length;
+    const list = $('vpn-subs');
+    list.textContent = '';
+    for (const sub of subs) {
+      const row = el('div', 'vpn-sub-row');
+      const text = el('div', 'text');
+      const when = sub.updated ? new Date(sub.updated * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      text.append(
+        el('div', 'title', sub.name),
+        el('div', 'meta', `${sub.host} · ${plural(sub.count, 'сервер', 'сервера', 'серверов')}` + (when ? ` · обновлена ${when}` : '')),
+      );
+      const refresh = el('button', 'btn', 'Обновить');
+      refresh.onclick = () => {
+        refresh.disabled = true;
+        refresh.textContent = 'Обновляю…';
+        send({ type: 'vpn_refresh', id: sub.id });
+      };
+      const del = el('button', 'btn danger', 'Удалить');
+      del.onclick = () => {
+        if (!del.classList.contains('armed')) { del.classList.add('armed'); del.textContent = 'Точно?'; return; }
+        send({ type: 'vpn_remove_subscription', id: sub.id });
+      };
+      del.onblur = () => { del.classList.remove('armed'); del.textContent = 'Удалить'; };
+      row.append(text, refresh, del);
       list.append(row);
     }
   }
@@ -440,6 +477,7 @@
   $('vpn-add').onclick = () => {
     $('vpn-err').hidden = true;
     $('vpn-add').disabled = true;
+    if (/^https?:\/\/[^/]+\/./i.test($('vpn-link').value.trim()) || /^https:/i.test($('vpn-link').value.trim())) $('vpn-add').textContent = 'Скачиваю подписку…';
     send({
       type: 'vpn_add',
       server: {
@@ -635,6 +673,7 @@
     },
     onVpnAdded(error) {
       $('vpn-add').disabled = false;
+      $('vpn-add').textContent = 'Добавить';
       const err = $('vpn-err');
       err.hidden = !error;
       err.textContent = error ? 'Не получилось: ' + error + '.' : '';

@@ -50,6 +50,8 @@ pub enum UserEvent {
     Update(UpdateEvent),
     /// Результат проверки VPN (номер проверки и состояние).
     VpnChecked(u64, crate::vpn::Status),
+    /// Скачана подписка (для какой записи, адрес, название и серверы — или ошибка).
+    VpnFetched { existing: Option<u64>, url: String, result: Result<(String, Vec<crate::vpn::Server>), String> },
     /// Пришла погода для новой вкладки.
     Weather(crate::settings::Region, Result<crate::weather::Weather, String>),
     /// Найдены города по запросу из настроек.
@@ -108,6 +110,8 @@ struct App {
     vpn_status: vpn::Status,
     /// Номер проверки VPN: ответ устаревшей проверки игнорируем.
     vpn_check: u64,
+    /// Маршрут, который сейчас применён: чтобы не перезагружать сайты без нужды.
+    vpn_applied: Option<vpn::Server>,
     favicons: tiles::Favicons,
     default_browser: default_browser::Status,
     /// Когда перепроверить, не стал ли Druid браузером по умолчанию.
@@ -286,23 +290,30 @@ impl App {
             }
             Command::VpnSelect { id } => {
                 if self.vpn.select(id) {
-                    self.vpn_route_changed();
+                    self.vpn_maybe_changed();
                 }
             }
             Command::VpnAdd { server } => {
-                let result = self.vpn.add(server);
-                if result.is_ok() && self.vpn.enabled {
-                    self.vpn_route_changed();
-                } else {
-                    self.push_state();
-                    self.push_settings();
+                if crate::xray::is_subscription(&server.link) {
+                    self.fetch_subscription(None, server.link.trim().to_string());
+                    return;
                 }
-                let json = serde_json::to_string(&result.err()).unwrap_or_default();
-                self.eval_on_page(&assets::settings_url(), &format!("window.druidSettings && window.druidSettings.onVpnAdded({json});"));
+                let result = self.vpn.add(server);
+                self.vpn_maybe_changed();
+                self.vpn_added(result.err());
             }
             Command::VpnRemove { id } => {
                 self.vpn.remove(id);
-                self.vpn_route_changed();
+                self.vpn_maybe_changed();
+            }
+            Command::VpnRefresh { id } => {
+                if let Some(url) = self.vpn.subscription_url(id) {
+                    self.fetch_subscription(Some(id), url);
+                }
+            }
+            Command::VpnRemoveSubscription { id } => {
+                self.vpn.remove_subscription(id);
+                self.vpn_maybe_changed();
             }
             Command::VpnCheck => self.vpn_route_changed(),
             Command::TilesReset => {
@@ -918,8 +929,53 @@ impl App {
             status: self.vpn_status.clone(),
             server: self.vpn.active_server().map(|s| s.name.clone()).unwrap_or_default(),
             servers: self.vpn.views(),
+            subscriptions: self.vpn.subscription_views(),
+            xray: crate::xray::available(),
             active: self.vpn.active,
             supported: vpn::supported(),
+        }
+    }
+
+    /// Ответ странице настроек на «Добавить» (ошибка или `null`).
+    fn vpn_added(&self, error: Option<String>) {
+        let json = serde_json::to_string(&error).unwrap_or_default();
+        self.eval_on_page(&assets::settings_url(), &format!("window.druidSettings && window.druidSettings.onVpnAdded({json});"));
+    }
+
+    /// Скачать подписку в фоне: новую (`existing` = None) или обновить сохранённую.
+    fn fetch_subscription(&self, existing: Option<u64>, url: String) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = crate::xray::fetch_subscription(&url).map(|f| (f.name, f.servers));
+            let _ = proxy.send_event(UserEvent::VpnFetched { existing, url, result });
+        });
+    }
+
+    fn on_vpn_fetched(&mut self, existing: Option<u64>, url: String, result: Result<(String, Vec<vpn::Server>), String>) {
+        let error = match result {
+            Ok((name, servers)) => {
+                // Подписку успели удалить, пока она обновлялась, — не возвращаем её.
+                if existing.is_some_and(|id| self.vpn.subscription_url(id).is_none()) {
+                    return;
+                }
+                self.vpn.set_subscription(existing, name, url, servers, history::now());
+                self.vpn_maybe_changed();
+                None
+            }
+            Err(e) => Some(format!("Подписка: {e}")),
+        };
+        self.push_state();
+        self.push_settings();
+        self.vpn_added(error);
+    }
+
+    /// Маршрут мог измениться (добавили, удалили, выбрали сервер) — применяем, только если правда изменился.
+    fn vpn_maybe_changed(&mut self) {
+        if self.vpn.route().filter(|_| vpn::supported()) != self.vpn_applied {
+            self.vpn_route_changed();
+        } else {
+            self.push_state();
+            self.push_settings();
         }
     }
 
@@ -927,21 +983,57 @@ impl App {
     /// и проверить, какой IP теперь видят сайты.
     fn vpn_route_changed(&mut self) {
         let route = self.vpn.route().filter(|_| vpn::supported());
-        vpn::set_route(route.clone());
+        self.vpn_applied = route.clone();
         self.vpn_check += 1;
+        let (n, proxy) = (self.vpn_check, self.proxy.clone());
         match route {
-            None => self.vpn_status = vpn::Status::Off,
-            Some(server) => {
+            None => {
+                crate::xray::stop();
+                vpn::set_route(n, None);
+                self.vpn_status = vpn::Status::Off;
+                self.reload_sites();
+            }
+            // VLESS и др.: пока запускается Xray, соединения ждут его (не уходят напрямую),
+            // если не запустился — отказывают.
+            Some(server) if server.kind.needs_xray() => {
+                vpn::set_route(n, Some(vpn::pending()));
                 self.vpn_status = vpn::Status::Connecting;
-                let (n, proxy) = (self.vpn_check, self.proxy.clone());
+                std::thread::spawn(move || {
+                    let status = match crate::xray::start(n, &server.link) {
+                        Ok(local) => {
+                            if !vpn::set_route(n, Some(local.clone())) {
+                                crate::xray::stop_if(n);
+                                return;
+                            }
+                            vpn::check(&local)
+                        }
+                        Err(message) => {
+                            vpn::set_route(n, Some(vpn::blocked()));
+                            vpn::Status::Error { message }
+                        }
+                    };
+                    let _ = proxy.send_event(UserEvent::VpnChecked(n, status));
+                });
+                self.reload_sites();
+            }
+            Some(server) => {
+                crate::xray::stop();
+                vpn::set_route(n, Some(server.clone()));
+                self.vpn_status = vpn::Status::Connecting;
                 std::thread::spawn(move || {
                     let status = vpn::check(&server);
                     let _ = proxy.send_event(UserEvent::VpnChecked(n, status));
                 });
+                self.reload_sites();
             }
         }
-        // Ретранслятор оборвал старые соединения — перезагружаем все открытые сайты,
-        // уже с новым путём и с WebRTC, включённым или выключенным под VPN.
+        self.push_state();
+        self.push_settings();
+    }
+
+    /// Ретранслятор оборвал старые соединения — перезагружаем все открытые сайты,
+    /// уже с новым путём и с WebRTC, включённым или выключенным под VPN.
+    fn reload_sites(&self) {
         for tab in self.tabs.tabs() {
             if let Some(view) = tab.webview.as_ref().filter(|_| history::is_recordable(&tab.url)) {
                 vpn::guard_webrtc(view);
@@ -949,8 +1041,6 @@ impl App {
             }
         }
         self.ai.vpn_changed();
-        self.push_state();
-        self.push_settings();
     }
 
     fn on_vpn_checked(&mut self, n: u64, status: vpn::Status) {
@@ -1103,6 +1193,7 @@ impl App {
     }
 
     fn quit(&mut self) -> ! {
+        crate::xray::stop();
         self.save_session();
         self.history.save_if_dirty();
                 self.favicons.save_if_dirty();
@@ -1234,6 +1325,7 @@ pub fn run() -> wry::Result<()> {
         vpn: vpn::Config::load(),
         vpn_status: vpn::Status::Off,
         vpn_check: 0,
+        vpn_applied: None,
         favicons: tiles::Favicons::load(),
         default_browser: default_browser::status(),
         next_default_check: None,
@@ -1256,6 +1348,7 @@ pub fn run() -> wry::Result<()> {
             #[cfg(target_os = "macos")]
             Event::Opened { urls } => app.open_urls(urls.into_iter().map(|u| u.to_string()).collect()),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => app.quit(),
+            Event::LoopDestroyed => crate::xray::stop(),
             Event::WindowEvent { event: WindowEvent::Resized(_), .. }
             | Event::WindowEvent { event: WindowEvent::ScaleFactorChanged { .. }, .. } => app.resize(),
             Event::UserEvent(event) => match event {
@@ -1271,6 +1364,7 @@ pub fn run() -> wry::Result<()> {
                 UserEvent::Update(event) => app.on_update(event),
                 UserEvent::Weather(region, result) => app.on_weather(region, result),
                 UserEvent::VpnChecked(n, status) => app.on_vpn_checked(n, status),
+                UserEvent::VpnFetched { existing, url, result } => app.on_vpn_fetched(existing, url, result),
                 UserEvent::Cities(query, result) => app.on_cities(query, result),
             },
             _ => {}

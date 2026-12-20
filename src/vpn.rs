@@ -38,15 +38,27 @@ const MAX_CONNECTIONS: usize = 512;
 // Настройки
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    #[default]
     Socks5,
     Http,
+    /// Эти четыре работают через встроенное ядро Xray (src/xray.rs).
+    Vless,
+    Vmess,
+    Trojan,
+    Shadowsocks,
 }
 
-/// Сервер VPN. Пароль хранится только в `vpn.json` (права 0600) и никогда не уходит в интерфейс.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+impl Kind {
+    pub fn needs_xray(self) -> bool {
+        matches!(self, Kind::Vless | Kind::Vmess | Kind::Trojan | Kind::Shadowsocks)
+    }
+}
+
+/// Сервер VPN. Пароль и ссылка хранятся только в `vpn.json` (права 0600) и никогда не уходят в интерфейс.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Server {
     pub id: u64,
     pub name: String,
@@ -57,6 +69,31 @@ pub struct Server {
     pub username: String,
     #[serde(default)]
     pub password: String,
+    /// Ссылка `vless://…` и т. п. — для серверов через Xray. В ней ключ доступа.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link: String,
+    /// Из какой подписки сервер.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<u64>,
+}
+
+/// Подписка провайдера. Адрес содержит ключ доступа, поэтому в интерфейс уходит только хост.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Subscription {
+    pub id: u64,
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub updated: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SubscriptionView {
+    pub id: u64,
+    pub name: String,
+    pub host: String,
+    pub count: usize,
+    pub updated: i64,
 }
 
 /// Сервер, как его видит интерфейс: без пароля.
@@ -69,6 +106,7 @@ pub struct ServerView {
     pub port: u16,
     pub username: String,
     pub has_password: bool,
+    pub source: Option<u64>,
 }
 
 impl From<&Server> for ServerView {
@@ -81,6 +119,7 @@ impl From<&Server> for ServerView {
             port: s.port,
             username: s.username.clone(),
             has_password: !s.password.is_empty(),
+            source: s.source,
         }
     }
 }
@@ -112,6 +151,8 @@ pub struct Config {
     pub active: Option<u64>,
     #[serde(default)]
     pub servers: Vec<Server>,
+    #[serde(default)]
+    pub subscriptions: Vec<Subscription>,
     #[serde(default)]
     next_id: u64,
 }
@@ -147,28 +188,100 @@ impl Config {
         self.servers.iter().map(ServerView::from).collect()
     }
 
+    fn new_id(&mut self) -> u64 {
+        let used = self.servers.iter().map(|s| s.id).chain(self.subscriptions.iter().map(|s| s.id)).max().unwrap_or(0);
+        self.next_id = self.next_id.max(used) + 1;
+        self.next_id
+    }
+
     pub fn add(&mut self, new: NewServer) -> Result<u64, String> {
-        let mut server = parse_server(&new)?;
-        self.next_id = self.next_id.max(self.servers.iter().map(|s| s.id).max().unwrap_or(0)) + 1;
-        server.id = self.next_id;
+        let server = parse_server(&new)?;
+        let id = self.push_server(server);
+        self.save();
+        Ok(id)
+    }
+
+    fn push_server(&mut self, mut server: Server) -> u64 {
+        server.id = self.new_id();
         let id = server.id;
         self.servers.push(server);
         if self.active.is_none() {
             self.active = Some(id);
         }
-        self.save();
-        Ok(id)
+        id
     }
 
     pub fn remove(&mut self, id: u64) {
         self.servers.retain(|s| s.id != id);
-        if self.active == Some(id) {
+        self.fix_active();
+        self.save();
+    }
+
+    fn fix_active(&mut self) {
+        if self.active.is_none_or(|id| !self.servers.iter().any(|s| s.id == id)) {
             self.active = self.servers.first().map(|s| s.id);
         }
         if self.active.is_none() {
             self.enabled = false;
         }
+    }
+
+    /// Новая подписка или её обновление. Выбранный сервер остаётся выбранным,
+    /// если он есть в новом списке (сравниваем по ссылке).
+    pub fn set_subscription(&mut self, existing: Option<u64>, name: String, url: String, servers: Vec<Server>, now: i64) -> u64 {
+        let id = match existing.and_then(|id| self.subscriptions.iter_mut().find(|s| s.id == id)) {
+            Some(sub) => {
+                sub.name = name;
+                sub.updated = now;
+                sub.id
+            }
+            None => {
+                let id = self.new_id();
+                self.subscriptions.push(Subscription { id, name, url, updated: now });
+                id
+            }
+        };
+        let active_key = self.active_server().filter(|s| s.source == Some(id)).map(|s| (s.link.clone(), s.host.clone(), s.port));
+        self.servers.retain(|s| s.source != Some(id));
+        let mut reselect = None;
+        for mut server in servers {
+            server.source = Some(id);
+            let key = (server.link.clone(), server.host.clone(), server.port);
+            let new_id = self.push_server(server);
+            if active_key.as_ref() == Some(&key) {
+                reselect = Some(new_id);
+            }
+        }
+        if active_key.is_some() {
+            self.active = reselect;
+        }
+        self.fix_active();
         self.save();
+        id
+    }
+
+    pub fn subscription_url(&self, id: u64) -> Option<String> {
+        self.subscriptions.iter().find(|s| s.id == id).map(|s| s.url.clone())
+    }
+
+    pub fn remove_subscription(&mut self, id: u64) {
+        self.subscriptions.retain(|s| s.id != id);
+        self.servers.retain(|s| s.source != Some(id));
+        self.fix_active();
+        self.save();
+    }
+
+    pub fn subscription_views(&self) -> Vec<SubscriptionView> {
+        self.subscriptions
+            .iter()
+            .map(|s| SubscriptionView {
+                id: s.id,
+                name: s.name.clone(),
+                host: s.url.split_once("://").map(|(_, r)| r).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("").to_string(),
+                count: self.servers.iter().filter(|x| x.source == Some(s.id)).count(),
+                updated: s.updated,
+            })
+            .collect()
     }
 
     pub fn select(&mut self, id: u64) -> bool {
@@ -192,6 +305,13 @@ pub fn parse_server(new: &NewServer) -> Result<Server, String> {
     let (mut kind, mut host, mut port, mut username, mut password) =
         (new.kind.trim().to_lowercase(), new.host.trim().to_string(), new.port.trim().to_string(), new.username.clone(), new.password.clone());
     let link = new.link.trim();
+    if crate::xray::is_xray_link(link) {
+        let mut server = crate::xray::parse_link(link)?;
+        if !new.name.trim().is_empty() {
+            server.name = new.name.trim().chars().take(40).collect();
+        }
+        return Ok(server);
+    }
     if !link.is_empty() {
         let (scheme, rest) = link.split_once("://").ok_or("ссылка должна начинаться с socks5:// или http://")?;
         kind = scheme.to_lowercase();
@@ -202,8 +322,8 @@ pub fn parse_server(new: &NewServer) -> Result<Server, String> {
         };
         if let Some(auth) = auth {
             let (u, p) = auth.split_once(':').unwrap_or((auth, ""));
-            username = percent_decode(u);
-            password = percent_decode(p);
+            username = crate::xray::percent_decode(u);
+            password = crate::xray::percent_decode(p);
         }
         let (h, p) = split_host_port(addr).ok_or("в ссылке нет порта, например :1080")?;
         host = h;
@@ -212,9 +332,9 @@ pub fn parse_server(new: &NewServer) -> Result<Server, String> {
     let kind = match kind.as_str() {
         "socks5" | "socks5h" | "socks" => Kind::Socks5,
         "http" => Kind::Http,
-        "https" => return Err("прокси по HTTPS пока не поддерживается — используйте SOCKS5 или HTTP".into()),
+        "https" => return Err("прокси по HTTPS не поддерживается — используйте SOCKS5, HTTP или ссылку vless/vmess/trojan/ss".into()),
         "" => return Err("выберите тип сервера".into()),
-        other => return Err(format!("тип «{other}» не поддерживается — используйте SOCKS5 или HTTP")),
+        other => return Err(format!("тип «{other}» не поддерживается — подходят socks5, http, vless, vmess, trojan и ss")),
     };
     let host = host.trim_matches(['[', ']']).to_string();
     if host.is_empty() || host.contains(char::is_whitespace) || host.len() > 253 {
@@ -226,7 +346,7 @@ pub fn parse_server(new: &NewServer) -> Result<Server, String> {
     }
     let name = new.name.trim();
     let name = if name.is_empty() { format!("{host}:{port}") } else { name.chars().take(40).collect() };
-    Ok(Server { id: 0, name, kind, host, port, username, password })
+    Ok(Server { id: 0, name, kind, host, port, username, password, ..Default::default() })
 }
 
 fn split_host_port(s: &str) -> Option<(String, String)> {
@@ -238,23 +358,6 @@ fn split_host_port(s: &str) -> Option<(String, String)> {
     Some((h.to_string(), p.to_string()))
 }
 
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 // ---------------------------------------------------------------------------
 // Состояние для интерфейса
@@ -275,8 +378,11 @@ pub struct View {
     pub status: Status,
     pub server: String,
     pub servers: Vec<ServerView>,
+    pub subscriptions: Vec<SubscriptionView>,
     pub active: Option<u64>,
     pub supported: bool,
+    /// Есть ли рядом ядро Xray для VLESS, VMess, Trojan и Shadowsocks.
+    pub xray: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -285,7 +391,8 @@ pub struct View {
 
 struct Relay {
     addr: SocketAddr,
-    route: RwLock<(u64, Option<Arc<Server>>)>,
+    /// (поколение соединений, номер маршрута от приложения, сервер).
+    route: RwLock<(u64, u64, Option<Arc<Server>>)>,
     conns: Mutex<HashMap<u64, (u64, TcpStream)>>,
     next_conn: AtomicU64,
     sent: AtomicU64,
@@ -339,7 +446,7 @@ pub fn start() {
             .ok()?;
         Some(Relay {
             addr,
-            route: RwLock::new((0, None)),
+            route: RwLock::new((0, 0, None)),
             conns: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
             sent: AtomicU64::new(0),
@@ -455,17 +562,42 @@ pub fn with_relay(builder: wry::WebViewBuilder<'_>) -> wry::WebViewBuilder<'_> {
     builder.with_proxy_config(p)
 }
 
+/// Маршрут, по которому никуда не попасть (Xray не запустился): соединения сразу
+/// отказывают, а не уходят напрямую. Порт 0 соединений не принимает.
+pub fn blocked() -> Server {
+    Server { name: "blocked".into(), host: "127.0.0.1".into(), port: 0, ..Default::default() }
+}
+
+/// Маршрут «подождите»: пока запускается Xray, новые соединения ждут его, а не падают
+/// и не уходят напрямую.
+pub fn pending() -> Server {
+    Server { name: "pending".into(), host: "127.0.0.1".into(), port: 0, ..Default::default() }
+}
+
+fn is_pending(server: &Server) -> bool {
+    server.port == 0 && server.name == "pending"
+}
+
+/// Сколько соединение ждёт запуска Xray.
+const PENDING_WAIT: Duration = Duration::from_secs(15);
+
 /// Сменить маршрут. Открытые соединения рвутся, чтобы ни одно не осталось на старом пути.
-pub fn set_route(server: Option<Server>) {
-    let Some(r) = relay() else { return };
-    VPN_ON.store(server.is_some(), Ordering::Relaxed);
+/// `seq` — номер изменения в приложении: запоздавший маршрут (например, Xray долго запускался,
+/// а VPN уже выключили) не применяется. Возвращает, применён ли маршрут.
+pub fn set_route(seq: u64, server: Option<Server>) -> bool {
+    let Some(r) = relay() else { return false };
     let generation = {
         let mut route = r.route.write().unwrap_or_else(|e| e.into_inner());
-        if route.1.as_deref() == server.as_ref() {
-            return;
+        if seq < route.1 {
+            return false;
+        }
+        route.1 = seq;
+        VPN_ON.store(server.is_some(), Ordering::Relaxed);
+        if route.2.as_deref() == server.as_ref() {
+            return true;
         }
         route.0 += 1;
-        route.1 = server.map(Arc::new);
+        route.2 = server.map(Arc::new);
         route.0
     };
     let conns = r.conns.lock().unwrap_or_else(|e| e.into_inner());
@@ -474,6 +606,7 @@ pub fn set_route(server: Option<Server>) {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }
+    true
 }
 
 /// Сколько байт прошло через VPN: (отправлено, получено).
@@ -508,7 +641,16 @@ impl Relay {
             return Ok(());
         }
 
-        let (generation, server) = self.route.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let (mut generation, _, mut server) = self.route.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let started = std::time::Instant::now();
+        while server.as_deref().is_some_and(is_pending) && !is_local(&host) {
+            if started.elapsed() > PENDING_WAIT {
+                reply(&mut client, 1)?;
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(40));
+            (generation, _, server) = self.route.read().unwrap_or_else(|e| e.into_inner()).clone();
+        }
         let via = server.filter(|_| !is_local(&host));
         // Через сервер — только программы этого пользователя: иначе любой на компьютере
         // мог бы ходить в интернет через ваш VPN с вашим логином.
@@ -617,6 +759,8 @@ fn connect_via(server: &Server, host: &str, port: u16) -> io::Result<TcpStream> 
     match server.kind {
         Kind::Socks5 => socks5_handshake(&mut s, server, host, port)?,
         Kind::Http => http_connect(&mut s, server, host, port)?,
+        // Такие серверы ретранслятор видит только через локальный вход Xray.
+        _ => return Err(proto_err("этот сервер работает только через Xray")),
     }
     s.set_read_timeout(None)?;
     s.set_write_timeout(None)?;
@@ -703,7 +847,7 @@ fn http_connect(s: &mut TcpStream, server: &Server, host: &str, port: u16) -> io
     let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
     if !server.username.is_empty() {
-        let creds = base64(format!("{}:{}", server.username, server.password).as_bytes());
+        let creds = base64_encode(format!("{}:{}", server.username, server.password).as_bytes());
         req.push_str(&format!("Proxy-Authorization: Basic {creds}\r\n"));
     }
     req.push_str("\r\n");
@@ -727,7 +871,7 @@ fn http_connect(s: &mut TcpStream, server: &Server, host: &str, port: u16) -> io
     }
 }
 
-fn base64(data: &[u8]) -> String {
+pub fn base64_encode(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
@@ -932,6 +1076,11 @@ mod owner {
     }
 }
 
+/// Тесты, которые меняют маршрут, и тесты, которые ходят в сеть через ретранслятор,
+/// идут по очереди: смена маршрута обрывает открытые соединения.
+#[cfg(test)]
+pub static ROUTE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -965,9 +1114,9 @@ mod tests {
 
     #[test]
     fn base64_matches_rfc() {
-        assert_eq!(base64(b"user:pass"), "dXNlcjpwYXNz");
-        assert_eq!(base64(b"a"), "YQ==");
-        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64_encode(b"user:pass"), "dXNlcjpwYXNz");
+        assert_eq!(base64_encode(b"a"), "YQ==");
+        assert_eq!(base64_encode(b"ab"), "YWI=");
     }
 
     /// Ретранслятор → сервер SOCKS5 с паролем → «сайт». Всё на 127.0.0.1, но адрес сайта
@@ -985,6 +1134,7 @@ mod tests {
 
     #[test]
     fn relays_through_socks_with_auth() {
+        let _route = ROUTE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         // «Сайт»: отвечает эхом.
         let site = TcpListener::bind("127.0.0.1:0").unwrap();
         let site_port = site.local_addr().unwrap().port();
@@ -1069,17 +1219,22 @@ mod tests {
             port: vpn_port,
             username: "user".into(),
             password: password.into(),
+            ..Default::default()
         };
-        set_route(Some(server("secret")));
+        set_route(1, Some(server("secret")));
         assert_eq!(ask(b"hello").unwrap(), b"hello");
         assert!(traffic().0 >= 5);
 
         // Неверный пароль: соединение обрывается, а не идёт в обход.
-        set_route(Some(server("wrong")));
+        set_route(2, Some(server("wrong")));
         assert!(ask(b"leak?").is_err());
 
         // Выключили VPN: «site.test» не существует в DNS — напрямую не открыть.
-        set_route(None);
+        set_route(3, None);
+        assert!(ask(b"x").is_err());
+
+        // Запоздавший маршрут не применяется: VPN остаётся выключенным.
+        assert!(!set_route(2, Some(server("secret"))));
         assert!(ask(b"x").is_err());
     }
 }

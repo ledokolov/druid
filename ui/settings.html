@@ -151,10 +151,14 @@
     .vpn-server { display: flex; align-items: center; gap: 14px; padding: 14px 20px; cursor: pointer; }
     .vpn-server + .vpn-server { box-shadow: inset 0 1px 0 var(--hairline); }
     .vpn-server:hover { background: var(--fill); }
+    .vpn-sub-row { display: flex; align-items: center; gap: 14px; padding: 14px 20px; }
+    .vpn-sub-row + .vpn-sub-row { box-shadow: inset 0 1px 0 var(--hairline); }
+    .vpn-sub-row .text { flex: 1; min-width: 0; }
+    .vpn-warn { color: var(--danger); }
     .vpn-server .radio { flex: none; width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--hairline-strong); transition: box-shadow .15s var(--ease); }
     .vpn-server.on .radio { box-shadow: inset 0 0 0 5.5px var(--accent); }
     .vpn-server .text { flex: 1; min-width: 0; }
-    .vpn-server .meta { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    .vpn-server .meta, .vpn-sub-row .meta { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
     .vpn-server .tag { flex: none; padding: 2px 8px; border-radius: 6px; background: var(--fill-hover); color: var(--text-2); font-size: 11px; font-weight: 600; letter-spacing: .03em; }
     .vpn-server .btn { height: 30px; padding: 0 12px; }
     .vpn-form { display: flex; flex-direction: column; gap: 12px; }
@@ -404,14 +408,19 @@
         </div>
       </div>
 
+      <div id="vpn-subs-block" hidden>
+        <h3>Подписки</h3>
+        <div class="card" id="vpn-subs"></div>
+      </div>
+
       <h3>Серверы</h3>
       <div class="card" id="vpn-servers"></div>
 
-      <h3>Добавить сервер</h3>
+      <h3>Добавить сервер или подписку</h3>
       <div class="card"><div class="block">
-        <div class="sub">Вставьте ссылку от вашего VPN-провайдера или заполните поля. Подходят серверы SOCKS5 и HTTP-прокси, с логином и паролем или без. Пароль хранится только на этом компьютере.</div>
+        <div class="sub">Вставьте ссылку от вашего VPN-провайдера: подписку <b>https://…</b>, сервер <b>vless://</b>, <b>vmess://</b>, <b>trojan://</b>, <b>ss://</b> или прокси <b>socks5://</b>, <b>http://</b>. Ссылки и пароли хранятся только на этом компьютере.</div>
         <div class="vpn-form">
-          <input type="text" id="vpn-link" placeholder="socks5://логин:пароль@сервер:1080" spellcheck="false" autocomplete="off" class="wide">
+          <input type="text" id="vpn-link" placeholder="https://… подписка, vless://… или socks5://…" spellcheck="false" autocomplete="off" class="wide">
           <div class="or"><span>или по полям</span></div>
           <div class="grid">
             <select id="vpn-kind"><option value="socks5">SOCKS5</option><option value="http">HTTP</option></select>
