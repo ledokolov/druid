@@ -150,6 +150,7 @@ legend { padding: 0 6px; color: var(--muted); font-size: 12px; }
 .field input:focus, .field select:focus { border-color: var(--accent); }
 .hint { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
 .hint a { color: var(--accent); }
+.hint.error { color: #e5484d; }
 .key-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin: -4px 0 10px; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 

@@ -86,7 +86,7 @@ impl AiSettings {
 
     /// API можно использовать: есть адрес и модель, и есть ключ (локальной Ollama ключ не нужен).
     pub fn api_ready(&self) -> bool {
-        let local = self.base_url.contains("://localhost") || self.base_url.contains("://127.0.0.1");
+        let local = is_local_url(&self.base_url);
         !self.base_url.trim().is_empty() && !self.model.trim().is_empty() && (local || !self.api_key.trim().is_empty())
     }
 
@@ -129,18 +129,48 @@ pub struct AiSettingsUpdate {
 }
 
 impl AiSettings {
-    pub fn apply(&mut self, update: AiSettingsUpdate) {
+    /// Применить настройки из интерфейса. Ключ привязан к серверу: сменили сервер и не дали
+    /// новый ключ — старый стирается, чтобы он не ушёл на чужой адрес.
+    pub fn apply(&mut self, update: AiSettingsUpdate) -> Result<(), String> {
+        let base_url = update.base_url.trim().trim_end_matches('/').to_string();
+        if !base_url.is_empty() && !is_safe_url(&base_url) {
+            return Err("Адрес API должен начинаться с https:// — http:// можно только для localhost".into());
+        }
+        let same_server = origin(&base_url) == origin(&self.base_url);
         self.mode = update.mode;
         self.provider = update.provider;
-        self.base_url = update.base_url.trim().trim_end_matches('/').to_string();
+        self.base_url = base_url;
         self.model = update.model.trim().to_string();
-        if update.clear_key {
-            self.api_key.clear();
-        } else if !update.api_key.trim().is_empty() {
+        if !update.api_key.trim().is_empty() && !update.clear_key {
             self.api_key = update.api_key.trim().to_string();
+        } else if update.clear_key || !same_server {
+            self.api_key.clear();
         }
         self.site = update.site;
+        Ok(())
     }
+}
+
+/// Схема и хост с портом: `https://api.deepseek.com`.
+fn origin(url: &str) -> String {
+    let lower = url.trim().to_ascii_lowercase();
+    let (scheme, rest) = lower.split_once("://").unwrap_or(("", &lower));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    format!("{scheme}://{host}")
+}
+
+/// Адрес этого компьютера (локальная модель вроде Ollama).
+pub fn is_local_url(url: &str) -> bool {
+    let o = origin(url);
+    let host = o.split_once("://").map(|(_, h)| h).unwrap_or("");
+    let host = if host.starts_with('[') { host.split(']').next().map(|h| &h[1..]).unwrap_or("") } else { host.split(':').next().unwrap_or("") };
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
+/// Ключ можно отправлять только по https или на этот же компьютер.
+fn is_safe_url(url: &str) -> bool {
+    let o = origin(url);
+    o.starts_with("https://") && o.len() > "https://".len() || (o.starts_with("http://") && is_local_url(url))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +233,9 @@ fn stream_chat(
         .build()
         .header("Accept", "text/event-stream")
         .content_type("application/json");
+    if !is_safe_url(&settings.base_url) {
+        return Err("Адрес API должен начинаться с https:// — откройте настройки ИИ".into());
+    }
     if !settings.api_key.trim().is_empty() {
         request = request.header("Authorization", format!("Bearer {}", settings.api_key.trim()));
     }
@@ -311,5 +344,32 @@ mod tests {
     fn api_error_message() {
         let msg = api_error(401, r#"{"error":{"message":"Invalid key"}}"#);
         assert!(msg.contains("401") && msg.contains("Invalid key") && msg.contains("ключ"));
+    }
+
+    #[test]
+    fn key_stays_with_its_server() {
+        let update = |base: &str, key: &str| AiSettingsUpdate {
+            mode: "api".into(),
+            provider: "custom".into(),
+            base_url: base.into(),
+            model: "m".into(),
+            api_key: key.into(),
+            clear_key: false,
+            site: "deepseek".into(),
+        };
+        let mut s = AiSettings::default();
+        s.apply(update("https://api.deepseek.com/v1", "sk-1")).unwrap();
+        assert_eq!(s.api_key, "sk-1");
+        // Тот же сервер, другой путь — ключ остаётся.
+        s.apply(update("https://api.deepseek.com/v2", "")).unwrap();
+        assert_eq!(s.api_key, "sk-1");
+        // Другой сервер без нового ключа — ключ стирается.
+        s.apply(update("https://evil.example/v1", "")).unwrap();
+        assert!(s.api_key.is_empty());
+        // Ключ по http на чужой сервер не принимаем вовсе.
+        assert!(s.apply(update("http://evil.example/v1", "sk-2")).is_err());
+        assert!(s.apply(update("http://localhost:11434/v1", "")).is_ok());
+        assert!(s.apply(update("http://localhost.evil.example/v1", "")).is_err());
+        assert!(is_local_url("http://[::1]:8080/v1"));
     }
 }

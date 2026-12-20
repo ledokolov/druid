@@ -234,6 +234,7 @@
   let clearKey = false;
 
   function showHint() {
+    $('s-hint').classList.remove('error');
     $('s-hint').innerHTML = (PRESETS[f.provider.value] || PRESETS.custom).hint;
   }
 
@@ -281,6 +282,15 @@
   // ---------- связь с ядром ----------
 
   window.druidAi = {
+    onSettingsError(message) {
+      // Настройки не сохранены: показываем форму снова, с причиной вместо подсказки.
+      $('settings').hidden = false;
+      document.body.classList.add('settings-open');
+      send({ type: 'ai_settings_open', open: true });
+      const hint = $('s-hint');
+      hint.textContent = message;
+      hint.classList.add('error');
+    },
     onSettings(next) {
       settings = next;
       document.body.classList.remove('loading');
