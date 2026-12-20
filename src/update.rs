@@ -269,6 +269,37 @@ pub fn install(bytes: &[u8], target: &Path) -> Result<(), String> {
         }
         Ok(())
     }
+    // macOS: файл внутри подписанного .app. После замены бандл подписывается заново,
+    // иначе его подпись не сойдётся и система может счесть программу повреждённой.
+    // Не вышло — возвращаем прежнюю версию.
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = app_bundle(target) {
+        // Запасная копия — вне бандла: лишний файл внутри испортил бы новую подпись.
+        let backup = std::env::temp_dir().join(format!("druid-update-backup-{}", std::process::id()));
+        fs::copy(target, &backup).map_err(denied)?;
+        if let Err(e) = fs::rename(&tmp, target) {
+            let _ = fs::remove_file(&tmp);
+            let _ = fs::remove_file(&backup);
+            return Err(denied(e));
+        }
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--deep", "--sign", "-"])
+            .arg(&bundle)
+            .output()
+            .map_err(|e| e.to_string())
+            .and_then(|o| if o.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) });
+        return match signed {
+            Ok(()) => {
+                let _ = fs::remove_file(&backup);
+                Ok(())
+            }
+            Err(e) => {
+                let _ = fs::copy(&backup, target);
+                let _ = fs::remove_file(&backup);
+                Err(format!("не удалось подписать обновлённую программу ({e})"))
+            }
+        };
+    }
     #[cfg(not(windows))]
     {
         let result = fs::rename(&tmp, target).map_err(denied);
@@ -277,6 +308,18 @@ pub fn install(bytes: &[u8], target: &Path) -> Result<(), String> {
         }
         result
     }
+}
+
+/// Папка `Druid.app`, если программа запущена из бандла: `…/Druid.app/Contents/MacOS/druid`.
+#[cfg(target_os = "macos")]
+fn app_bundle(target: &Path) -> Option<PathBuf> {
+    let macos = target.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let ok = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"));
+    ok.then(|| bundle.to_path_buf())
 }
 
 #[cfg(windows)]
@@ -438,5 +481,34 @@ mod tests {
             assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn update_keeps_app_bundle_signed() {
+        let root = std::env::temp_dir().join(format!("druid-update-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bundle = root.join("Druid.app");
+        let macos = bundle.join("Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>druid</string><key>CFBundleIdentifier</key><string>test.druid.update</string>
+</dict></plist>"#,
+        )
+        .unwrap();
+        let exe = macos.join("druid");
+        fs::copy("/usr/bin/true", &exe).unwrap();
+        let sign = |args: &[&str]| std::process::Command::new("/usr/bin/codesign").args(args).arg(&bundle).status().unwrap().success();
+        assert!(sign(&["--force", "--deep", "--sign", "-"]));
+        assert_eq!(app_bundle(&exe).as_deref(), Some(bundle.as_path()));
+
+        install(&fs::read("/usr/bin/false").unwrap(), &exe).unwrap();
+        // Подпись переписывает файл, поэтому сравниваем не байты, а то, что это уже не старая программа.
+        assert!(!std::process::Command::new(&exe).status().unwrap().success());
+        assert!(sign(&["--verify", "--strict"]), "подпись бандла должна сходиться после обновления");
+        assert_eq!(fs::read_dir(&macos).unwrap().count(), 1, "в бандле не должно остаться лишних файлов");
+        let _ = fs::remove_dir_all(&root);
     }
 }
