@@ -36,10 +36,24 @@ else
   ARCH="$(uname -m | sed 's/x86_64/intel/;s/arm64/arm64/')"
 fi
 
+# Ядро Xray (для VLESS, VMess, Trojan, Shadowsocks) — официальная сборка, сверенная по SHA-256.
+XRAY="$(mktemp -d)"
+if [ "$UNIVERSAL" = 1 ]; then
+  python3 "$ROOT/packaging/xray/fetch.py" macos-arm64 "$XRAY/arm64"
+  python3 "$ROOT/packaging/xray/fetch.py" macos-x86_64 "$XRAY/x86_64"
+  lipo -create -output "$XRAY/xray" "$XRAY/arm64/xray" "$XRAY/x86_64/xray"
+  cp "$XRAY/arm64/xray-LICENSE" "$XRAY/xray-LICENSE"
+else
+  python3 "$ROOT/packaging/xray/fetch.py" "macos-$(uname -m | sed 's/aarch64/arm64/')" "$XRAY"
+fi
+
 APP="$DIST/Druid.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Druid"
+cp "$XRAY/xray" "$APP/Contents/MacOS/xray"
+cp "$XRAY/xray-LICENSE" "$APP/Contents/Resources/xray-LICENSE"
+rm -rf "$XRAY"
 sed "s/@VERSION@/$VERSION/g" "$HERE/Info.plist" > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 

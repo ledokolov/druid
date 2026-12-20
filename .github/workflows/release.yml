@@ -60,9 +60,10 @@ jobs:
             choco install innosetup -y --no-progress
             $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
           }
-          iscc /DVersion=$version /DSource=..\..\target\release\druid.exe /DOutDir=..\..\dist packaging\windows\druid.iss
+          python packaging\xray\fetch.py windows-x86_64 target\xray
+          iscc /DVersion=$version /DSource=..\..\target\release\druid.exe /DXraySource=..\..\target\xray /DOutDir=..\..\dist packaging\windows\druid.iss
           Copy-Item target\release\druid.exe dist\druid-windows-x86_64.exe
-          Compress-Archive -Path target\release\druid.exe -DestinationPath "dist\Druid-$version-windows-x64-portable.zip"
+          Compress-Archive -Path target\release\druid.exe,target\xray\xray.exe,target\xray\xray-LICENSE -DestinationPath "dist\Druid-$version-windows-x64-portable.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: windows

@@ -18,11 +18,16 @@ mkdir -p "$DIST"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# Ядро Xray (для VLESS, VMess, Trojan, Shadowsocks) — официальная сборка, сверенная по SHA-256.
+python3 "$ROOT/packaging/xray/fetch.py" "linux-$ARCH" "$WORK/xray"
+
 # Архив
 NAME="Druid-$VERSION-linux-$ARCH"
 mkdir "$WORK/$NAME"
 cp target/release/druid "$HERE/druid.desktop" "$HERE/install.sh" "$WORK/$NAME/"
 cp "$ROOT/packaging/icons/druid.png" "$WORK/$NAME/"
+cp "$WORK/xray/xray" "$WORK/$NAME/druid-xray"
+cp "$WORK/xray/xray-LICENSE" "$WORK/$NAME/"
 tar -C "$WORK" -czf "$DIST/$NAME.tar.gz" "$NAME"
 echo "Готово: $DIST/$NAME.tar.gz"
 
@@ -30,6 +35,8 @@ echo "Готово: $DIST/$NAME.tar.gz"
 if command -v dpkg-deb >/dev/null; then
   PKG="$WORK/deb"
   install -Dm755 target/release/druid "$PKG/usr/bin/druid"
+  install -Dm755 "$WORK/xray/xray" "$PKG/usr/bin/druid-xray"
+  install -Dm644 "$WORK/xray/xray-LICENSE" "$PKG/usr/share/doc/druid-browser/xray-LICENSE"
   install -Dm644 "$HERE/druid.desktop" "$PKG/usr/share/applications/druid.desktop"
   install -Dm644 "$ROOT/packaging/icons/druid.png" "$PKG/usr/share/icons/hicolor/512x512/apps/druid.png"
   mkdir -p "$PKG/DEBIAN"

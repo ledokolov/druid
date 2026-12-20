@@ -9,6 +9,10 @@
 #ifndef Source
   #define Source "..\..\target\release\druid.exe"
 #endif
+#ifndef XraySource
+  ; Папка с xray.exe и xray-LICENSE: python packaging\xray\fetch.py windows-x86_64 target\xray
+  #define XraySource "..\..\target\xray"
+#endif
 #ifndef OutDir
   #define OutDir "..\..\dist"
 #endif
@@ -45,6 +49,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#Source}"; DestDir: "{app}"; DestName: "druid.exe"; Flags: ignoreversion
+Source: "{#XraySource}\xray.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#XraySource}\xray-LICENSE"; DestDir: "{app}"; DestName: "xray-LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\Druid"; Filename: "{app}\druid.exe"
