@@ -16,9 +16,20 @@ pub fn url(path: &str) -> String {
     }
 }
 
-/// Является ли адрес нашей встроенной страницей.
+/// Является ли адрес нашей встроенной страницей: ровно `druid://localhost/…`
+/// или `http://druid.localhost/…`. Хост сравнивается целиком — иначе
+/// `http://druid.localhost.evil.com/` или `http://druid.localhost:8080/` выдали бы себя за нас.
 pub fn is_internal(url: &str) -> bool {
-    url.starts_with(&format!("{SCHEME}://")) || url.starts_with(&format!("http://{SCHEME}.localhost"))
+    let lower = url.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix(&format!("{SCHEME}://")) {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    if lower.starts_with("http://") { host == format!("{SCHEME}.localhost") } else { host == "localhost" }
 }
 
 pub fn library_url() -> String {
@@ -90,5 +101,25 @@ pub fn handle(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
             .header(CONTENT_TYPE, "text/plain; charset=utf-8")
             .body(Cow::Borrowed("not found".as_bytes()))
             .unwrap(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_internal;
+
+    #[test]
+    fn internal_only_exact_host() {
+        assert!(is_internal("druid://localhost/settings.html"));
+        assert!(is_internal("druid://localhost"));
+        assert!(is_internal("http://druid.localhost/newtab.html"));
+        assert!(is_internal("HTTP://Druid.Localhost/x?y#z"));
+        assert!(!is_internal("http://druid.localhost.evil.com/"));
+        assert!(!is_internal("http://druid.localhost:8080/"));
+        assert!(!is_internal("http://druid.localhost@evil.com/"));
+        assert!(!is_internal("https://druid.localhost/"));
+        assert!(!is_internal("druid://evil.com/"));
+        assert!(!is_internal("druid://localhost.evil.com/"));
+        assert!(!is_internal("https://example.com/?druid://localhost"));
     }
 }

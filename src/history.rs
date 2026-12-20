@@ -33,7 +33,8 @@ pub fn now() -> i64 {
 
 /// Что записываем: только обычные сайты, без встроенных страниц и data:/file:.
 pub fn is_recordable(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
+    // На Windows встроенные страницы живут на http://druid.localhost — их не пишем.
+    (url.starts_with("https://") || url.starts_with("http://")) && !crate::assets::is_internal(url)
 }
 
 impl History {
@@ -192,6 +193,7 @@ mod tests {
         h.visit("https://b.ru/", "", 20);
         h.visit("https://a.ru/", "", 30);
         h.visit("druid://localhost/newtab.html", "", 40);
+        h.visit("http://druid.localhost/newtab.html", "", 41);
         assert_eq!(h.entries().len(), 2);
         assert_eq!(h.entries()[0], Entry { url: "https://a.ru/".into(), title: "A".into(), visits: 2, last: 30 });
         h.set_title("https://b.ru/", "Бэ");
