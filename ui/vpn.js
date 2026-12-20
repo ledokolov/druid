@@ -8,6 +8,7 @@ window.DruidVpn = function ({ button, menu, scrim, send, requestHeight }) {
   const CHECK = 'm5.6 8 1.7 1.7 3.1-3.4';
   const GEAR = 'M12.57 6.88 L14.03 7.09 L14.03 8.91 L12.57 9.12 L12.02 10.44 L12.91 11.62 L11.62 12.91 L10.44 12.02 L9.12 12.57 L8.91 14.03 L7.09 14.03 L6.88 12.57 L5.56 12.02 L4.38 12.91 L3.09 11.62 L3.98 10.44 L3.43 9.12 L1.97 8.91 L1.97 7.09 L3.43 6.88 L3.98 5.56 L3.09 4.38 L4.38 3.09 L5.56 3.98 L6.88 3.43 L7.09 1.97 L8.91 1.97 L9.12 3.43 L10.44 3.98 L11.62 3.09 L12.91 4.38 L12.02 5.56z';
   const PLUS = 'M8 3.5v9M3.5 8h9';
+  const KIND_LABEL = { socks5: 'SOCKS5', http: 'HTTP', vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsocks: 'SS' };
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -74,21 +75,26 @@ window.DruidVpn = function ({ button, menu, scrim, send, requestHeight }) {
 
     if (vpn.servers.length) {
       menu.append(el('div', 'vpn-label', 'Сервер'));
+      // Из подписки бывает и полсотни серверов — список прокручивается, а не растягивает окно.
+      const list = el('div', 'vpn-list');
+      menu.append(list);
       for (const s of vpn.servers) {
         const row = el('div', 'bm-row vpn-server' + (s.id === vpn.active ? ' active' : ''));
         const radio = el('span', 'vpn-radio');
         const name = el('span', 'vpn-name', s.name);
-        const kind = el('span', 'vpn-kind', s.kind === 'http' ? 'HTTP' : 'SOCKS5');
+        const kind = el('span', 'vpn-kind', KIND_LABEL[s.kind] || s.kind);
         row.append(radio, name, kind);
         row.title = `${s.host}:${s.port}`;
         row.addEventListener('mousedown', (e) => { e.preventDefault(); if (s.id !== vpn.active) send({ type: 'vpn_select', id: s.id }); });
-        menu.append(row);
+        list.append(row);
       }
+      const current = list.querySelector('.active');
+      if (current) current.scrollIntoView({ block: 'nearest' });
     }
 
     menu.append(el('div', 'bm-sep'));
     const add = el('div', 'bm-row');
-    add.append(icon(PLUS), el('span', null, 'Добавить сервер'));
+    add.append(icon(PLUS), el('span', null, 'Добавить сервер или подписку'));
     const settings = el('div', 'bm-row');
     settings.append(icon(GEAR), el('span', null, 'Настройки VPN'));
     for (const row of [add, settings]) {
@@ -127,7 +133,12 @@ window.DruidVpn = function ({ button, menu, scrim, send, requestHeight }) {
   scrim.addEventListener('mousedown', close);
   addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
   addEventListener('blur', close);
-  addEventListener('resize', close);
+  // Окно стало другой ширины — закрываем. Высота меняется, когда панель сама
+  // вытягивается под это окно, и закрывать его тогда нельзя: оно бы сразу исчезло.
+  let width = innerWidth;
+  addEventListener('resize', () => {
+    if (innerWidth !== width) { width = innerWidth; close(); }
+  });
 
   return {
     update(next) {

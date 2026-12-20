@@ -313,7 +313,7 @@ body.no-bmbar .bmbar { display: none; }
 }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.99); } }
 
-.bm-menu { min-width: 230px; max-width: 360px; max-height: 70vh; overflow-y: auto; border-radius: 12px; padding: 5px; }
+.bm-menu { min-width: 230px; max-width: 360px; max-height: 460px; overflow-y: auto; border-radius: 12px; padding: 5px; }
 body.menu-open .bm-menu { display: block; }
 body.menu-open .scrim { display: block; }
 
@@ -348,7 +348,8 @@ body.menu-open .scrim { display: block; }
 
 body.vpn-open .vpn-menu { display: block; }
 body.vpn-open .scrim { display: block; }
-.vpn-menu { width: 300px; padding: 6px; border-radius: var(--r-lg); }
+.vpn-menu { width: 300px; max-width: none; max-height: none; overflow: visible; padding: 6px; border-radius: var(--r-lg); }
+.vpn-list { max-height: 264px; overflow-y: auto; }
 
 .vpn-head { display: flex; align-items: center; gap: 12px; padding: 10px 10px 12px; }
 .vpn-badge {

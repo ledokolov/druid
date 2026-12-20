@@ -217,7 +217,14 @@ window.DruidBookmarks = function ({ send, requestHeight }) {
   scrim.addEventListener('mousedown', closeMenu);
   addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
   addEventListener('blur', closeMenu);
-  addEventListener('resize', () => { closeMenu(); relayout(); });
+  // Закрываем только при смене ширины: высота меняется, когда панель вытягивается под само меню.
+  let width = innerWidth;
+  addEventListener('resize', () => {
+    if (innerWidth === width) return;
+    width = innerWidth;
+    closeMenu();
+    relayout();
+  });
 
   return { render, relayout, close: closeMenu };
 };
