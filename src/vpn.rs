@@ -383,6 +383,8 @@ pub struct View {
     pub supported: bool,
     /// Есть ли рядом ядро Xray для VLESS, VMess, Trojan и Shadowsocks.
     pub xray: bool,
+    /// Случайный идентификатор этой копии Druid: его видит провайдер подписки (HWID).
+    pub device: &'static str,
 }
 
 // ---------------------------------------------------------------------------

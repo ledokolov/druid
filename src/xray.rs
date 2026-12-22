@@ -16,7 +16,7 @@ use std::{
     net::{TcpListener, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -31,6 +31,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_SUBSCRIPTION: u64 = 2 * 1024 * 1024;
 /// Больше серверов из одной подписки не берём.
 const MAX_SERVERS: usize = 300;
+/// Идентификатор этой копии Druid для провайдеров.
+const DEVICE_FILE: &str = "device.json";
 
 // ---------------------------------------------------------------------------
 // Ссылки серверов
@@ -353,36 +355,117 @@ pub struct Fetched {
     pub servers: Vec<Server>,
 }
 
+/// Идентификатор этой копии Druid для провайдеров, которые ограничивают число устройств (HWID).
+/// Это случайное число, а не серийный номер или другие сведения о компьютере. Оно создаётся один раз:
+/// новое число провайдер посчитал бы новым устройством.
+pub fn device_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        if let Some(id) = crate::storage::read_json::<String>(DEVICE_FILE).filter(|id| valid_device_id(id)) {
+            return id;
+        }
+        let id = token();
+        if let Err(e) = crate::storage::write_private_json(DEVICE_FILE, &id) {
+            eprintln!("druid: не удалось сохранить идентификатор устройства: {e}");
+        }
+        id
+    })
+}
+
+/// Панель Remnawave принимает 10–64 латинских букв, цифр, `=` и `-`.
+fn valid_device_id(id: &str) -> bool {
+    (10..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b'-')
+}
+
 /// Скачать подписку и разобрать серверы. Идёт тем же путём, что и страницы (при включённом VPN — через него).
 pub fn fetch_subscription(url: &str) -> Result<Fetched, String> {
+    fetch_as(url, device_id())
+}
+
+fn fetch_as(url: &str, device: &str) -> Result<Fetched, String> {
     let url = url.trim();
     let host = url.split_once("://").map(|(_, r)| r).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or("").to_string();
     // Часть панелей отдаёт список только «знакомым» клиентам — тогда спрашиваем ещё раз.
     let mut last = String::from("подписка пустая");
     for agent in [concat!("Druid/", env!("CARGO_PKG_VERSION")), "v2rayN/7.10.0"] {
-        let (body, title) = match download(url, agent) {
-            Ok(r) => r,
-            Err(e) => return Err(e),
-        };
-        let servers = parse_subscription(&body);
+        let reply = download(url, agent, device)?;
+        let mut servers = if reply.status == 200 { parse_subscription(&reply.body) } else { Vec::new() };
+        // Вместо отказа панели часто присылают «серверы» с пустым адресом, а сообщение пишут в названии.
+        let mut notes = Vec::new();
+        servers.retain(|s| {
+            let real = !is_placeholder(s);
+            if !real {
+                notes.push(s.name.clone());
+            }
+            real
+        });
         if servers.is_empty() {
-            last = if body.trim_start().starts_with('<') {
-                "по адресу открылась веб-страница, а не подписка".into()
-            } else {
-                "в подписке нет серверов, которые понимает Druid".into()
-            };
+            last = refusal(&reply, &notes);
+            // Лимит устройств от имени клиента не зависит.
+            if reply.device_limit {
+                break;
+            }
             continue;
         }
-        let name = title.filter(|t| !t.trim().is_empty()).unwrap_or(host.clone());
+        let name = reply.title.filter(|t| !t.trim().is_empty()).unwrap_or(host.clone());
         return Ok(Fetched { name: name.chars().take(60).collect(), servers });
     }
     Err(last)
 }
 
-fn download(url: &str, agent: &str) -> Result<(String, Option<String>), String> {
+/// «Сервер», к которому нельзя подключиться: им панель передаёт сообщение.
+fn is_placeholder(server: &Server) -> bool {
+    matches!(server.host.as_str(), "0.0.0.0" | "[::]" | "::") || server.port == 0
+        || (server.port == 1 && matches!(server.host.as_str(), "127.0.0.1" | "localhost"))
+}
+
+/// Почему провайдер не дал серверы.
+fn refusal(reply: &Reply, notes: &[String]) -> String {
+    let reason = if reply.device_limit {
+        "достигнут лимит устройств — удалите лишнее устройство в личном кабинете или боте провайдера и попробуйте снова".to_string()
+    } else if reply.needs_device {
+        "провайдер не принял идентификатор этого устройства (HWID)".into()
+    } else if !notes.is_empty() {
+        "провайдер не выдал серверы".into()
+    } else if reply.status == 404 {
+        "провайдер ответил 404: ссылка устарела или это устройство не разрешено".into()
+    } else if reply.status != 200 {
+        format!("сервер подписки ответил {}", reply.status)
+    } else if reply.body.trim_start().starts_with('<') {
+        "по адресу открылась веб-страница, а не подписка".into()
+    } else {
+        "в подписке нет серверов, которые понимает Druid".into()
+    };
+    let said = if notes.is_empty() { reply.announce.clone().unwrap_or_default() } else { notes.join(" · ") };
+    let said: String = said.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+    if said.is_empty() { reason } else { format!("{reason}. Сообщение провайдера: «{said}»") }
+}
+
+/// Ответ сервера подписки.
+struct Reply {
+    status: u16,
+    body: String,
+    title: Option<String>,
+    announce: Option<String>,
+    /// Достигнут лимит устройств.
+    device_limit: bool,
+    /// Панель не увидела HWID.
+    needs_device: bool,
+}
+
+fn download(url: &str, agent: &str, device: &str) -> Result<Reply, String> {
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        _ => "Linux",
+    };
     let response = crate::net::agent()
         .get(url)
         .header("User-Agent", agent)
+        // Имена заголовков общие для Happ, v2RayTun и панели Remnawave.
+        .header("x-hwid", device)
+        .header("x-device-os", os)
+        .header("x-device-model", "Druid")
         .config()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(25)))
@@ -390,15 +473,22 @@ fn download(url: &str, agent: &str) -> Result<(String, Option<String>), String> 
         .call()
         .map_err(|e| format!("не удалось скачать подписку ({e})"))?;
     let status = response.status().as_u16();
-    if status != 200 {
-        return Err(format!("сервер подписки ответил {status}"));
-    }
-    let title = response.headers().get("profile-title").and_then(|v| v.to_str().ok()).map(|t| {
-        match t.strip_prefix("base64:") {
+    let headers = response.headers();
+    let text = |name: &str| {
+        headers.get(name).and_then(|v| v.to_str().ok()).map(|t| match t.strip_prefix("base64:") {
             Some(b) => base64_decode(b).and_then(|d| String::from_utf8(d).ok()).unwrap_or_default(),
             None => percent_decode(t),
-        }
-    });
+        })
+    };
+    let flag = |name: &str| headers.get(name).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"));
+    let mut reply = Reply {
+        status,
+        body: String::new(),
+        title: text("profile-title"),
+        announce: text("announce"),
+        device_limit: flag("x-hwid-max-devices-reached") || flag("x-hwid-limit"),
+        needs_device: flag("x-hwid-not-supported"),
+    };
     let mut body = Vec::new();
     response
         .into_body()
@@ -409,7 +499,8 @@ fn download(url: &str, agent: &str) -> Result<(String, Option<String>), String> 
     if body.len() as u64 > MAX_SUBSCRIPTION {
         return Err("подписка слишком большая".into());
     }
-    Ok((String::from_utf8_lossy(&body).into_owned(), title))
+    reply.body = String::from_utf8_lossy(&body).into_owned();
+    Ok(reply)
 }
 
 /// Список ссылок: обычным текстом или в base64. Непонятные строки пропускаются.
@@ -738,10 +829,8 @@ mod tests {
         assert!(parse_subscription("<html>login</html>").is_empty());
     }
 
-    #[test]
-    fn downloads_subscription() {
-        let _route = crate::vpn::ROUTE_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        // Сервер подписки: первому клиенту отдаёт страницу, «знакомому» — список в base64 с названием.
+    /// Сервер подписки: `answer` получает заголовки запроса (строчными) и даёт статус, заголовки и тело.
+    fn panel(answer: fn(&str) -> (u16, String, String)) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
@@ -755,20 +844,72 @@ mod tests {
                         Ok(n) => req.extend_from_slice(&buf[..n]),
                     }
                 }
-                let req = String::from_utf8_lossy(&req).to_lowercase();
-                let body = if req.contains("v2rayn") {
-                    crate::vpn::base64_encode(format!("{VLESS}\ntrojan://p@t.com:443#T").as_bytes())
-                } else {
-                    "<html>Откройте в приложении</html>".to_string()
-                };
-                let title = crate::vpn::base64_encode("Мой VPN".as_bytes());
-                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nprofile-title: base64:{title}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let (status, headers, body) = answer(&String::from_utf8_lossy(&req).to_lowercase());
+                let _ = write!(c, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}", body.len());
             }
         });
-        let fetched = fetch_subscription(&format!("http://127.0.0.1:{port}/sub/abc")).unwrap();
+        format!("http://127.0.0.1:{port}/sub/abc")
+    }
+
+    const DEVICE: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn downloads_subscription() {
+        let _route = crate::vpn::ROUTE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        // Первому клиенту — страница, «знакомому» — список в base64 с названием.
+        let url = panel(|req| {
+            let title = crate::vpn::base64_encode("Мой VPN".as_bytes());
+            let body = if req.contains("v2rayn") {
+                crate::vpn::base64_encode(format!("{VLESS}\ntrojan://p@t.com:443#T").as_bytes())
+            } else {
+                "<html>Откройте в приложении</html>".to_string()
+            };
+            (200, format!("profile-title: base64:{title}\r\n"), body)
+        });
+        let fetched = fetch_as(&url, DEVICE).unwrap();
         assert_eq!(fetched.name, "Мой VPN");
         assert_eq!(fetched.servers.len(), 2);
         assert_eq!(fetched.servers[1].kind, Kind::Trojan);
+    }
+
+    #[test]
+    fn subscription_with_device_limit() {
+        let _route = crate::vpn::ROUTE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        // Как Remnawave: без HWID — 404.
+        let url = panel(|req| {
+            if req.contains(&format!("x-hwid: {DEVICE}\r\n")) && req.contains("x-device-os: ") {
+                (200, "x-hwid-active: true\r\n".into(), VLESS.into())
+            } else {
+                (404, "x-hwid-active: true\r\nx-hwid-not-supported: true\r\n".into(), String::new())
+            }
+        });
+        assert_eq!(fetch_as(&url, DEVICE).unwrap().servers.len(), 1);
+        assert!(fetch_as(&url, "other-device").err().unwrap().contains("HWID"));
+
+        // Лимит исчерпан: понятная причина и сообщение провайдера.
+        let url = panel(|_| {
+            let said = crate::vpn::base64_encode("Откройте бота".as_bytes());
+            (404, format!("x-hwid-max-devices-reached: true\r\nannounce: base64:{said}\r\n"), String::new())
+        });
+        let e = fetch_as(&url, DEVICE).err().unwrap();
+        assert!(e.contains("лимит устройств") && e.contains("Откройте бота"), "{e}");
+
+        // Устройство уже в списке, лимит заполнен, но серверы выданы — это не ошибка.
+        let url = panel(|_| (200, "x-hwid-limit: true\r\n".into(), VLESS.into()));
+        assert_eq!(fetch_as(&url, DEVICE).unwrap().servers.len(), 1);
+
+        // Сообщение вместо сервера не попадает в список.
+        let url = panel(|_| {
+            (200, String::new(), "vless://00000000-0000-0000-0000-000000000000@0.0.0.0:1?type=tcp#App%20not%20supported".into())
+        });
+        assert!(fetch_as(&url, DEVICE).err().unwrap().contains("App not supported"));
+    }
+
+    #[test]
+    fn device_id_format() {
+        assert!(valid_device_id(&token()));
+        assert!(!valid_device_id("short"));
+        assert!(!valid_device_id("bad\r\nheader-value"));
     }
 
     #[test]

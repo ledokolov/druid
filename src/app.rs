@@ -931,6 +931,7 @@ impl App {
             servers: self.vpn.views(),
             subscriptions: self.vpn.subscription_views(),
             xray: crate::xray::available(),
+            device: crate::xray::device_id(),
             active: self.vpn.active,
             supported: vpn::supported(),
         }

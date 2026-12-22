@@ -382,6 +382,7 @@
   function renderVpn() {
     const v = state.vpn;
     if (!v) return;
+    $('vpn-device').textContent = v.device || '—';
     const s = v.status || { state: 'off' };
     const on = s.state !== 'off';
     $('vpn-shield').className = 'vpn-shield ' + s.state;
