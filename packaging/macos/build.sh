@@ -83,17 +83,16 @@ if [ "$DMG" = 1 ]; then
   cp -R "$APP" "$STAGE/"
   ln -s /Applications "$STAGE/Applications"
   rm -f "$DMG_PATH"
-  # На серверах GitHub hdiutil create иногда не может отключить временный диск («Resource busy»).
-  # Пробуем ещё раз, а потом собираем образ способом, который ничего не подключает.
-  DONE=0
-  for attempt in 1 2 3; do
-    if hdiutil create -volname "Druid $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH"; then DONE=1; break; fi
-    sleep $((attempt * 3))
-  done
-  if [ "$DONE" = 0 ]; then
-    hdiutil makehybrid -hfs -hfs-volume-name "Druid $VERSION" -ov -o "$WORK/plain.dmg" "$STAGE"
-    hdiutil convert "$WORK/plain.dmg" -ov -format UDZO -o "$DMG_PATH"
-  fi
-  hdiutil verify -quiet "$DMG_PATH"
+  # Размер временного диска задаём сами: hdiutil порой занижает его, и ядро Xray не помещается.
+  # На готовый .dmg запас не влияет — он сжимается.
+  SIZE_MB=$(( $(du -sm "$STAGE" | cut -f1) + 60 ))
+  hdiutil create -volname "Druid $VERSION" -srcfolder "$STAGE" -size "${SIZE_MB}m" -fs HFS+ -ov -format UDZO "$DMG_PATH"
+  # Приложение внутри образа должно остаться подписанным.
+  mkdir "$WORK/check"
+  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$WORK/check" "$DMG_PATH"
+  CHECK=0
+  codesign --verify --strict --deep "$WORK/check/Druid.app" || CHECK=1
+  hdiutil detach -quiet "$WORK/check" || hdiutil detach -quiet -force "$WORK/check"
+  [ "$CHECK" = 0 ] || { echo "В образе повреждена подпись Druid.app" >&2; exit 1; }
   echo "Готово: $DMG_PATH"
 fi
