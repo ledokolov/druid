@@ -277,7 +277,7 @@ fn build_ui(window: &Window, proxy: &EventLoopProxy<UserEvent>) -> wry::Result<W
 fn build_site(window: &Window, proxy: &EventLoopProxy<UserEvent>, url: &str) -> wry::Result<WebView> {
     let load_proxy = proxy.clone();
     let open_proxy = proxy.clone();
-    crate::vpn::with_relay(WebViewBuilder::new())
+    crate::net::as_browser(crate::vpn::with_relay(WebViewBuilder::new()))
         .with_bounds(layout::ai_site_bounds(window, layout::AI_PANEL_WIDTH))
         .with_url(url)
         .with_on_page_load_handler(move |event, _url| {

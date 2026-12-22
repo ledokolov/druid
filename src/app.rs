@@ -483,7 +483,7 @@ impl App {
         let title_proxy = self.proxy.clone();
         let window_proxy = self.proxy.clone();
 
-        let mut builder = vpn::with_relay(WebViewBuilder::new())
+        let mut builder = crate::net::as_browser(vpn::with_relay(WebViewBuilder::new()))
             .with_bounds(self.content_bounds())
             .with_custom_protocol(assets::SCHEME.into(), |_id, req| assets::handle(req))
             .with_url(url)

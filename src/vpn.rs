@@ -482,7 +482,7 @@ fn platform_supported() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_version() -> String {
+pub fn macos_version() -> String {
     let mut buf = [0u8; 32];
     let mut len = buf.len();
     let ok = unsafe {
