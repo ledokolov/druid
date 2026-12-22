@@ -83,6 +83,11 @@ if [ "$DMG" = 1 ]; then
   cp -R "$APP" "$STAGE/"
   ln -s /Applications "$STAGE/Applications"
   rm -f "$DMG_PATH"
-  hdiutil create -quiet -volname "Druid $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH"
+  # На серверах GitHub hdiutil иногда отвечает «Resource busy» — пробуем ещё раз.
+  for attempt in 1 2 3 4 5; do
+    hdiutil create -volname "Druid $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH" && break
+    [ "$attempt" = 5 ] && { echo "Не удалось создать $DMG_PATH" >&2; exit 1; }
+    sleep $((attempt * 3))
+  done
   echo "Готово: $DMG_PATH"
 fi
