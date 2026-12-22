@@ -244,7 +244,7 @@ sudo pacman -S webkit2gtk-4.1                          # Arch
 ```sh
 cargo run              # отладочная сборка с DevTools
 cargo build --release  # target/release/druid
-cargo test             # 56 тестов, в том числе сквозной тест VPN
+cargo test             # 57 тестов, в том числе сквозной тест VPN
 ```
 
 Установочные файлы:
