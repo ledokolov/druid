@@ -83,11 +83,17 @@ if [ "$DMG" = 1 ]; then
   cp -R "$APP" "$STAGE/"
   ln -s /Applications "$STAGE/Applications"
   rm -f "$DMG_PATH"
-  # На серверах GitHub hdiutil иногда отвечает «Resource busy» — пробуем ещё раз.
-  for attempt in 1 2 3 4 5; do
-    hdiutil create -volname "Druid $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH" && break
-    [ "$attempt" = 5 ] && { echo "Не удалось создать $DMG_PATH" >&2; exit 1; }
+  # На серверах GitHub hdiutil create иногда не может отключить временный диск («Resource busy»).
+  # Пробуем ещё раз, а потом собираем образ способом, который ничего не подключает.
+  DONE=0
+  for attempt in 1 2 3; do
+    if hdiutil create -volname "Druid $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH"; then DONE=1; break; fi
     sleep $((attempt * 3))
   done
+  if [ "$DONE" = 0 ]; then
+    hdiutil makehybrid -hfs -hfs-volume-name "Druid $VERSION" -ov -o "$WORK/plain.dmg" "$STAGE"
+    hdiutil convert "$WORK/plain.dmg" -ov -format UDZO -o "$DMG_PATH"
+  fi
+  hdiutil verify -quiet "$DMG_PATH"
   echo "Готово: $DMG_PATH"
 fi
