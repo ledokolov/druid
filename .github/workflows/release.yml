@@ -26,7 +26,8 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    # Intel: у бесплатных Apple Silicon бывает очередь, и выпуск отменяется. Сборка всё равно для обоих.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
